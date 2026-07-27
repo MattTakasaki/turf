@@ -1,247 +1,507 @@
-// GolfWMS data model
-// Built for a turf crew first, but `department` is carried through everywhere so
-// proshop and golf ops can be added later without a schema change.
+// TurfTaktic data model — multi-tenant, PostgreSQL (Supabase).
 //
-// NOTE: SQLite has no native enum type, so "enum" fields are stored as String.
-// The allowed values live as TypeScript unions in lib/types.ts and are the
-// single source of truth the app validates against.
+// TENANCY
+//   Organization  = the company / management group (the tenant root)
+//     └─ Course    = one golf course
+//
+//   Org-scoped   : people and shared taxonomies (Employee, Level, Skill, Tag,
+//                  FeatureType, ParameterDef) so every course in an org speaks
+//                  the same language for skills, levels and map vocabulary.
+//   Course-scoped: everything operational, spatial and observational
+//                  (tasks, shifts, map, field data...). Every such row carries
+//                  `courseId` so tenant isolation is a single indexed predicate
+//                  and RLS policies stay simple.
+//   Global       : the agronomy metric taxonomy (MetricCategory/MetricField).
+//                  "Air temperature" means the same thing at every course; these
+//                  are seeded from code and read-only in the UI. If org-specific
+//                  custom metrics are needed later, add a nullable `orgId` here
+//                  and filter with `OR: [{ orgId: null }, { orgId }]`.
+//
+// Unlike the previous SQLite version this uses real Postgres enums and JSONB.
+// Enum member names deliberately match the string literals the app already
+// uses, so the TypeScript layer keeps working unchanged.
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL") // pooled (pgBouncer) — used at runtime
+  directUrl = env("DIRECT_URL") // direct 5432 — used for migrations
 }
 
 // ---------------------------------------------------------------------------
-// People & skills
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Department {
+  TURF
+  PROSHOP
+  GOLF_OPS
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  SUPERINTENDENT
+  MANAGER
+  STAFF
+}
+
+enum SkillStatus {
+  APPROVED
+  PENDING
+}
+
+enum ScheduleType {
+  STANDARD_DAILY
+  ADDITIONAL
+}
+
+enum ShiftStatus {
+  SCHEDULED
+  COMPLETED
+  ABSENT
+}
+
+enum ShiftSource {
+  AUTO
+  MANUAL
+}
+
+enum AssignmentStatus {
+  ASSIGNED
+  IN_PROGRESS
+  DONE
+}
+
+enum TradeType {
+  GIVEAWAY
+  SWAP
+}
+
+enum TradeStatus {
+  OPEN
+  CLAIMED
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum CourseAreaKind {
+  GREEN
+  TEE
+  FAIRWAY
+  ROUGH
+  BUNKER
+  APPROACH
+  PRACTICE
+  CLUBHOUSE
+  OTHER
+}
+
+enum RecordScope {
+  COURSE
+  HOLE
+  AREA
+}
+
+// Where a piece of data came from. SENSOR/API exist so the ingestion work
+// described in the notes has a home without another migration.
+enum DataSource {
+  MANUAL
+  CSV
+  API
+  SENSOR
+}
+
+// Lowercase members intentionally match existing app string literals.
+enum FeatureGeometry {
+  polygon
+  line
+  point
+}
+
+enum ValueType {
+  number
+  text
+  longtext
+  select
+  rating
+  boolean
+  date
+}
+
+enum ChartType {
+  line
+  area
+  bar
+  scatter
+}
+
+enum BaseLayer {
+  satellite
+  street
+  topo
+}
+
+// ---------------------------------------------------------------------------
+// Tenancy
+// ---------------------------------------------------------------------------
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  courses       Course[]
+  employees     Employee[]
+  levels        Level[]
+  skills        Skill[]
+  tags          Tag[]
+  featureTypes  FeatureType[]
+  parameterDefs ParameterDef[]
+}
+
+model Course {
+  id        String       @id @default(cuid())
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name      String
+  slug      String
+  // Geo-reference: drives the map centre and (later) weather/elevation lookups.
+  latitude  Float?
+  longitude Float?
+  timezone  String       @default("America/Toronto")
+  holeCount Int          @default(18)
+  active    Boolean      @default(true)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  memberships  CourseMembership[]
+  areas        CourseArea[]
+  tasks        Task[]
+  shifts       Shift[]
+  availability Availability[]
+  requirements StaffingRequirement[]
+  assignments  Assignment[]
+  trades       ShiftTrade[]
+  maps         CourseMap[]
+  dataRecords  DataRecord[]
+  savedCharts  SavedChart[]
+
+  @@unique([orgId, slug])
+  @@index([orgId])
+}
+
+// Which courses an employee works at, and in what capacity. Lets a
+// superintendent cover several courses without duplicate staff records.
+model CourseMembership {
+  id         String     @id @default(cuid())
+  courseId   String
+  course     Course     @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  employeeId String
+  employee   Employee   @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  role       MemberRole @default(STAFF)
+  isPrimary  Boolean    @default(true)
+  createdAt  DateTime   @default(now())
+
+  @@unique([courseId, employeeId])
+  @@index([employeeId])
+  @@index([courseId])
+}
+
+// ---------------------------------------------------------------------------
+// People & skills (org-scoped)
 // ---------------------------------------------------------------------------
 
 model Employee {
-  id         String   @id @default(cuid())
+  id         String       @id @default(cuid())
+  orgId      String
+  org        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   name       String
-  email      String   @unique
-  department String   @default("TURF") // Department
+  email      String
+  // Links to a Supabase Auth user once real auth lands; null until then.
+  authUserId String?      @unique
+  department Department   @default(TURF)
   // Overall level is a manager-managed rollup used for quick identification and
   // staffing targets. Individual skills (below) gate specific task assignments.
   levelId    String
-  level      Level    @relation(fields: [levelId], references: [id])
-  isManager  Boolean  @default(false)
-  active     Boolean  @default(true)
-  createdAt  DateTime @default(now())
+  level      Level        @relation(fields: [levelId], references: [id])
+  isManager  Boolean      @default(false)
+  active     Boolean      @default(true)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
 
+  memberships   CourseMembership[]
   skills        EmployeeSkill[]
   availability  Availability[]
   shifts        Shift[]
   assignments   Assignment[]
-  offeredTrades ShiftTrade[]    @relation("OfferedBy")
-  claimedTrades ShiftTrade[]    @relation("ClaimedBy")
+  offeredTrades ShiftTrade[]       @relation("OfferedBy")
+  claimedTrades ShiftTrade[]       @relation("ClaimedBy")
+
+  @@unique([orgId, email])
+  @@index([orgId])
+  @@index([levelId])
 }
 
-// Levels are stored (not hard-coded) so a manager/admin can rename or add tiers
-// later. `rank` gives the ordering used for "same level or lower" trade rules
-// and for staffing targets.
+// Levels are stored (not hard-coded) so an admin can rename or add tiers.
+// `rank` drives "same level or lower" trade rules and staffing targets.
 model Level {
-  id    String @id @default(cuid())
-  name  String // e.g. "L1 - Trainee"
-  rank  Int    @unique // 1 = lowest
-  color String @default("#64748b")
+  id    String       @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name  String
+  rank  Int
+  color String       @default("#64748b")
 
   employees    Employee[]
   requirements StaffingRequirement[]
   minForTasks  Task[]                @relation("TaskMinLevel")
+
+  @@unique([orgId, rank])
+  @@index([orgId])
 }
 
-// A skill is an individual competency a manager approves for an employee.
+// An individual competency a manager approves for an employee.
 model Skill {
-  id          String  @id @default(cuid())
-  name        String  @unique
-  category    String // groundskeeping grouping, e.g. "Mowing", "Spraying"
+  id          String       @id @default(cuid())
+  orgId       String
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name        String
+  category    String // grouping, e.g. "Mowing", "Spraying"
   description String?
 
   employees   EmployeeSkill[]
   requiredFor TaskRequiredSkill[]
+
+  @@unique([orgId, name])
+  @@index([orgId])
 }
 
 model EmployeeSkill {
-  id         String   @id @default(cuid())
+  id         String      @id @default(cuid())
   employeeId String
   skillId    String
-  status     String   @default("APPROVED") // SkillStatus: APPROVED | PENDING
+  status     SkillStatus @default(APPROVED)
   approvedBy String? // employee id of the approving manager
-  grantedAt  DateTime @default(now())
+  grantedAt  DateTime    @default(now())
 
   employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   skill    Skill    @relation(fields: [skillId], references: [id], onDelete: Cascade)
 
   @@unique([employeeId, skillId])
+  @@index([skillId])
 }
 
 // ---------------------------------------------------------------------------
-// Tasks
+// Tasks (course-scoped)
 // ---------------------------------------------------------------------------
 
-// A task is either a STANDARD_DAILY task (auto-appears on the board every day)
-// or an ADDITIONAL task tied to a specific dueDate.
 model Task {
-  id           String      @id @default(cuid())
+  id           String       @id @default(cuid())
+  courseId     String
+  course       Course       @relation(fields: [courseId], references: [id], onDelete: Cascade)
   title        String
   description  String?
-  department   String      @default("TURF") // Department
+  department   Department   @default(TURF)
   category     String // groundskeeping type tag, e.g. "Mowing", "Bunkers"
-  scheduleType String      @default("STANDARD_DAILY") // STANDARD_DAILY | ADDITIONAL
+  scheduleType ScheduleType @default(STANDARD_DAILY)
   dueDate      DateTime? // only for ADDITIONAL tasks
   // Minimum overall level required, OR specific skills below, or both.
   minLevelId   String?
-  minLevel     Level?      @relation("TaskMinLevel", fields: [minLevelId], references: [id])
+  minLevel     Level?       @relation("TaskMinLevel", fields: [minLevelId], references: [id])
   courseAreaId String?
-  courseArea   CourseArea? @relation(fields: [courseAreaId], references: [id])
+  courseArea   CourseArea?  @relation(fields: [courseAreaId], references: [id])
   estMinutes   Int?
-  priority     Int         @default(2) // 1 high, 2 normal, 3 low
-  active       Boolean     @default(true)
-  createdAt    DateTime    @default(now())
+  priority     Int          @default(2) // 1 high, 2 normal, 3 low
+  active       Boolean      @default(true)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
 
   requiredSkills TaskRequiredSkill[]
   tags           TaskTag[]
   assignments    Assignment[]
+
+  @@index([courseId, scheduleType, active])
+  @@index([courseId, dueDate])
 }
 
 model TaskRequiredSkill {
   taskId  String
   skillId String
-  task    Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  skill   Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+  task    Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  skill   Skill  @relation(fields: [skillId], references: [id], onDelete: Cascade)
 
   @@id([taskId, skillId])
+  @@index([skillId])
 }
 
 model Tag {
-  id    String    @id @default(cuid())
-  name  String    @unique
-  color String    @default("#64748b")
+  id    String       @id @default(cuid())
+  orgId String
+  org   Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name  String
+  color String       @default("#64748b")
   tasks TaskTag[]
+
+  @@unique([orgId, name])
+  @@index([orgId])
 }
 
 model TaskTag {
   taskId String
   tagId  String
-  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  tag    Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  tag    Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
 
   @@id([taskId, tagId])
+  @@index([tagId])
 }
 
-// Structured course locations now; the interactive map later can attach
-// coordinates/polygons to these same rows.
+// A named part of the course that work can be attached to.
 model CourseArea {
-  id          String       @id @default(cuid())
-  name        String // e.g. "Green #1", "Practice Range"
-  kind        String       @default("OTHER") // CourseAreaKind
+  id       String         @id @default(cuid())
+  courseId String
+  course   Course         @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  name     String
+  kind     CourseAreaKind @default(OTHER)
+
   tasks       Task[]
   mapFeatures MapFeature[]
   dataRecords DataRecord[]
+
+  @@index([courseId])
 }
 
 // ---------------------------------------------------------------------------
-// Scheduling
+// Scheduling (course-scoped)
 // ---------------------------------------------------------------------------
 
-// Manager's per-day headcount target for a given level.
+// Manager's per-day headcount target for a given level, at a given course.
 model StaffingRequirement {
-  id      String   @id @default(cuid())
-  date    DateTime
-  levelId String
-  level   Level    @relation(fields: [levelId], references: [id])
-  count   Int
+  id       String   @id @default(cuid())
+  courseId String
+  course   Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  date     DateTime @db.Date
+  levelId  String
+  level    Level    @relation(fields: [levelId], references: [id], onDelete: Cascade)
+  count    Int
 
-  @@unique([date, levelId])
+  @@unique([courseId, date, levelId])
+  @@index([courseId, date])
 }
 
-// Employee-submitted availability for a date.
+// Employee-submitted availability for a date at a course.
 model Availability {
   id         String   @id @default(cuid())
+  courseId   String
+  course     Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
   employeeId String
-  date       DateTime
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  date       DateTime @db.Date
   available  Boolean  @default(true)
   note       String?
-  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
 
-  @@unique([employeeId, date])
+  @@unique([courseId, employeeId, date])
+  @@index([courseId, date])
+  @@index([employeeId])
 }
 
-// A generated/confirmed shift: this person works this date.
+// A generated/confirmed shift: this person works this date at this course.
 model Shift {
-  id         String   @id @default(cuid())
+  id         String      @id @default(cuid())
+  courseId   String
+  course     Course      @relation(fields: [courseId], references: [id], onDelete: Cascade)
   employeeId String
-  date       DateTime
-  startTime  String   @default("05:00")
-  endTime    String   @default("13:30")
-  status     String   @default("SCHEDULED") // ShiftStatus
-  source     String   @default("AUTO") // AUTO | MANUAL
-  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employee   Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  date       DateTime    @db.Date
+  startTime  String      @default("05:00")
+  endTime    String      @default("13:30")
+  status     ShiftStatus @default(SCHEDULED)
+  source     ShiftSource @default(AUTO)
+  createdAt  DateTime    @default(now())
 
   trades ShiftTrade[]
 
-  @@unique([employeeId, date])
+  @@unique([courseId, employeeId, date])
+  @@index([courseId, date])
+  @@index([employeeId])
 }
 
 // Many-to-many assignment of an employee to a task on a specific date.
 model Assignment {
-  id         String   @id @default(cuid())
-  date       DateTime
+  id         String           @id @default(cuid())
+  courseId   String
+  course     Course           @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  date       DateTime         @db.Date
   taskId     String
+  task       Task             @relation(fields: [taskId], references: [id], onDelete: Cascade)
   employeeId String
-  status     String   @default("ASSIGNED") // AssignmentStatus
+  employee   Employee         @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  status     AssignmentStatus @default(ASSIGNED)
   note       String?
-  createdAt  DateTime @default(now())
-
-  task     Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  createdAt  DateTime         @default(now())
 
   @@unique([date, taskId, employeeId])
+  @@index([courseId, date])
+  @@index([employeeId])
+  @@index([taskId])
 }
 
 // A shift offered up or proposed for trade. Eligibility (same level or lower)
 // is enforced in app logic; manager approval flips it to APPROVED.
 model ShiftTrade {
-  id          String   @id @default(cuid())
+  id          String      @id @default(cuid())
+  courseId    String
+  course      Course      @relation(fields: [courseId], references: [id], onDelete: Cascade)
   shiftId     String
+  shift       Shift       @relation(fields: [shiftId], references: [id], onDelete: Cascade)
   offeredById String
+  offeredBy   Employee    @relation("OfferedBy", fields: [offeredById], references: [id], onDelete: Cascade)
   claimedById String?
-  type        String   @default("GIVEAWAY") // GIVEAWAY | SWAP
-  status      String   @default("OPEN") // TradeStatus
+  claimedBy   Employee?   @relation("ClaimedBy", fields: [claimedById], references: [id])
+  type        TradeType   @default(GIVEAWAY)
+  status      TradeStatus @default(OPEN)
   note        String?
-  createdAt   DateTime @default(now())
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
 
-  shift     Shift     @relation(fields: [shiftId], references: [id], onDelete: Cascade)
-  offeredBy Employee  @relation("OfferedBy", fields: [offeredById], references: [id], onDelete: Cascade)
-  claimedBy Employee? @relation("ClaimedBy", fields: [claimedById], references: [id])
+  @@index([courseId, status])
+  @@index([shiftId])
 }
 
 // ---------------------------------------------------------------------------
-// Course map (P1/P2): geo-referenced Leaflet map, layers, features, overlays.
-// Geometry & modular properties are stored as JSON strings (SQLite has no JSON).
+// Course map (course-scoped). Geometry is GeoJSON in JSONB; a PostGIS
+// geometry column can be added alongside later for spatial analytics.
 // ---------------------------------------------------------------------------
 
 model CourseMap {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
+  courseId  String
+  course    Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
   name      String
   centerLat Float
   centerLng Float
-  zoom      Int      @default(16)
-  minZoom   Int      @default(13)
-  maxZoom   Int      @default(20)
-  baseLayer String   @default("satellite") // satellite | street | topo
-  gridOn    Boolean  @default(false)
-  createdAt DateTime @default(now())
+  zoom      Int       @default(16)
+  minZoom   Int       @default(13)
+  maxZoom   Int       @default(20)
+  baseLayer BaseLayer @default(satellite)
+  gridOn    Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
 
   layers   MapLayer[]
   overlays MapImageOverlay[]
   features MapFeature[]
   sections CourseSection[]
   holes    Hole[]
+
+  @@index([courseId])
 }
 
 // A "nine" or named segment of the course (e.g. "South", "North", "West").
@@ -252,9 +512,12 @@ model CourseSection {
   name      String
   sortOrder Int       @default(0)
   holes     Hole[]
+
+  @@index([mapId])
 }
 
-// A hole; features can be tagged to a hole so tasks bind to "South hole 9".
+// A hole; features and data records can be tagged to it, so work and
+// observations bind to "South hole 9".
 model Hole {
   id        String         @id @default(cuid())
   mapId     String
@@ -268,85 +531,111 @@ model Hole {
 
   features    MapFeature[]
   dataRecords DataRecord[]
-}
-
-// The editable schema of optional tags/parameters shown when creating features.
-// A feature's actual values live in MapFeature.properties keyed by `key`.
-model ParameterDef {
-  key       String  @id // "grass_type", "sprinkler_radius"
-  label     String
-  valueType String  @default("text") // text | number | select | boolean
-  unit      String?
-  options   String  @default("[]") // JSON array of strings (for select)
-  appliesTo String  @default("[\"*\"]") // JSON array of categories, or ["*"]
-  sortOrder Int     @default(0)
-  builtin   Boolean @default(false)
-}
-
-// A toggleable grouping of features (e.g. "Surfaces", "Irrigation").
-model MapLayer {
-  id        String  @id @default(cuid())
-  mapId     String
-  map       CourseMap @relation(fields: [mapId], references: [id], onDelete: Cascade)
-  name      String
-  visible   Boolean @default(true)
-  sortOrder Int     @default(0)
-
-  features MapFeature[]
-}
-
-// An uploaded raster (satellite/topo scan) placed on axis-aligned geo bounds.
-model MapImageOverlay {
-  id       String    @id @default(cuid())
-  mapId    String
-  map      CourseMap @relation(fields: [mapId], references: [id], onDelete: Cascade)
-  name     String
-  url      String // served from /uploads/maps/...
-  southLat Float
-  westLng  Float
-  northLat Float
-  eastLng  Float
-  opacity  Float     @default(0.7)
-  visible  Boolean   @default(true)
-  sortOrder Int      @default(0)
-}
-
-// The modular taxonomy of what can be plotted. Editable/extendable.
-model FeatureType {
-  key       String  @id // "green", "bunker", "sprinkler_head"
-  label     String
-  category  String // surface | hazard | terrain | path | irrigation | drainage | infrastructure | boundary
-  geometry  String // polygon | line | point
-  color     String
-  icon      String? // emoji
-  sortOrder Int     @default(0)
-}
-
-// A drawn polygon/line or plotted point. Geometry is a GeoJSON geometry object.
-model MapFeature {
-  id           String      @id @default(cuid())
-  mapId        String
-  map          CourseMap   @relation(fields: [mapId], references: [id], onDelete: Cascade)
-  layerId      String?
-  layer        MapLayer?   @relation(fields: [layerId], references: [id])
-  typeKey      String // -> FeatureType.key
-  name         String
-  geometry     String // GeoJSON geometry (JSON string)
-  properties   String      @default("{}") // modular JSON blob, keyed by ParameterDef.key
-  courseAreaId String?
-  courseArea   CourseArea? @relation(fields: [courseAreaId], references: [id])
-  holeId       String?
-  hole         Hole?       @relation(fields: [holeId], references: [id], onDelete: SetNull)
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
 
   @@index([mapId])
 }
 
+// The editable schema of optional tags/parameters offered when creating map
+// features. A feature's values live in MapFeature.properties keyed by `key`.
+model ParameterDef {
+  id        String       @id @default(cuid())
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  key       String // "grass_type", "sprinkler_radius"
+  label     String
+  valueType ValueType    @default(text)
+  unit      String?
+  options   Json         @default("[]") // string[]
+  appliesTo Json         @default("[\"*\"]") // category keys, or ["*"]
+  sortOrder Int          @default(0)
+  builtin   Boolean      @default(false)
+
+  @@unique([orgId, key])
+  @@index([orgId])
+}
+
+// A toggleable grouping of features (e.g. "Surfaces", "Irrigation").
+model MapLayer {
+  id        String    @id @default(cuid())
+  mapId     String
+  map       CourseMap @relation(fields: [mapId], references: [id], onDelete: Cascade)
+  name      String
+  visible   Boolean   @default(true)
+  sortOrder Int       @default(0)
+
+  features MapFeature[]
+
+  @@index([mapId])
+}
+
+// An uploaded raster (satellite/topo scan) placed on axis-aligned geo bounds.
+model MapImageOverlay {
+  id        String    @id @default(cuid())
+  mapId     String
+  map       CourseMap @relation(fields: [mapId], references: [id], onDelete: Cascade)
+  name      String
+  url       String
+  southLat  Float
+  westLng   Float
+  northLat  Float
+  eastLng   Float
+  opacity   Float     @default(0.7)
+  visible   Boolean   @default(true)
+  sortOrder Int       @default(0)
+
+  @@index([mapId])
+}
+
+// The modular taxonomy of what can be plotted, customisable per organization.
+model FeatureType {
+  id        String          @id @default(cuid())
+  orgId     String
+  org       Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  key       String // "green", "bunker", "sprinkler_head"
+  label     String
+  category  String // surface | hazard | terrain | path | boundary | irrigation | drainage | infrastructure
+  geometry  FeatureGeometry
+  color     String
+  icon      String?
+  sortOrder Int             @default(0)
+
+  features MapFeature[]
+
+  @@unique([orgId, key])
+  @@index([orgId])
+}
+
+// A drawn polygon/line or plotted point.
+model MapFeature {
+  id            String      @id @default(cuid())
+  mapId         String
+  map           CourseMap   @relation(fields: [mapId], references: [id], onDelete: Cascade)
+  layerId       String?
+  layer         MapLayer?   @relation(fields: [layerId], references: [id], onDelete: SetNull)
+  featureTypeId String
+  featureType   FeatureType @relation(fields: [featureTypeId], references: [id], onDelete: Restrict)
+  name          String
+  geometry      Json // GeoJSON geometry object
+  properties    Json        @default("{}") // keyed by ParameterDef.key
+  courseAreaId  String?
+  courseArea    CourseArea? @relation(fields: [courseAreaId], references: [id], onDelete: SetNull)
+  holeId        String?
+  hole          Hole?       @relation(fields: [holeId], references: [id], onDelete: SetNull)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([mapId])
+  @@index([layerId])
+  @@index([holeId])
+  @@index([featureTypeId])
+}
+
 // ---------------------------------------------------------------------------
-// Field Data engine: a modular metric taxonomy + dated records. Manual entry,
-// CSV import, and (later) API all write DataRecord rows keyed by the same
-// MetricField definitions. `values` is a JSON blob keyed by MetricField.key.
+// Field data engine. Manual entry, CSV import and (later) API/sensor feeds all
+// write DataRecord rows keyed by the same MetricField definitions.
+//
+// The metric taxonomy is global: these agronomy definitions are universal and
+// seeded from lib/metrics.ts. Values live in JSONB keyed by MetricField.key.
 // ---------------------------------------------------------------------------
 
 model MetricCategory {
@@ -359,14 +648,14 @@ model MetricCategory {
 }
 
 model MetricField {
-  key         String         @id // e.g. "environment_air_temperature"
+  key         String         @id // "environment_air_temperature"
   categoryKey String
   category    MetricCategory @relation(fields: [categoryKey], references: [key], onDelete: Cascade)
   label       String
   unit        String?
-  valueType   String         @default("number") // number | text | select | rating | boolean | date
-  options     String         @default("[]") // JSON array of strings (select)
-  ratingMax   Int? // for valueType "rating"
+  valueType   ValueType      @default(number)
+  options     Json           @default("[]") // string[]
+  ratingMax   Int?
   sortOrder   Int            @default(0)
   builtin     Boolean        @default(true)
 
@@ -375,29 +664,37 @@ model MetricField {
 
 model DataRecord {
   id           String         @id @default(cuid())
+  courseId     String
+  course       Course         @relation(fields: [courseId], references: [id], onDelete: Cascade)
   categoryKey  String
   category     MetricCategory @relation(fields: [categoryKey], references: [key], onDelete: Cascade)
-  recordedAt   DateTime
-  scope        String         @default("COURSE") // COURSE | HOLE | AREA
+  recordedAt   DateTime       @db.Date
+  scope        RecordScope    @default(COURSE)
   holeId       String?
   hole         Hole?          @relation(fields: [holeId], references: [id], onDelete: SetNull)
   courseAreaId String?
   courseArea   CourseArea?    @relation(fields: [courseAreaId], references: [id], onDelete: SetNull)
-  source       String         @default("MANUAL") // MANUAL | CSV | API
-  values       String         @default("{}") // JSON blob keyed by MetricField.key
+  source       DataSource     @default(MANUAL)
+  values       Json           @default("{}") // keyed by MetricField.key
   notes        String?
   createdAt    DateTime       @default(now())
 
-  @@index([categoryKey, recordedAt])
+  // The hot path: "this course's records in this category over a date range".
+  @@index([courseId, categoryKey, recordedAt])
+  @@index([holeId])
+  @@index([courseAreaId])
 }
 
-// A user-defined, saved custom chart. `config` holds the metric fields, date
-// range, and aggregation; presets are defined in code (lib/chartPresets.ts).
+// A user-defined, saved custom chart.
 model SavedChart {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
+  courseId  String
+  course    Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
   name      String
-  chartType String   @default("line") // line | area | bar | scatter
-  config    String   @default("{}") // JSON: { categoryKey, fieldKeys[], days, aggregate }
-  sortOrder Int      @default(0)
-  createdAt DateTime @default(now())
+  chartType ChartType @default(line)
+  config    Json      @default("{}") // { categoryKey, fieldKeys[], days, aggregate }
+  sortOrder Int       @default(0)
+  createdAt DateTime  @default(now())
+
+  @@index([courseId])
 }
