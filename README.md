@@ -15,7 +15,8 @@ It covers four areas today:
 
 - **Next.js 14** (App Router) + **React 18** + **TypeScript**
 - **Tailwind CSS** (dark theme)
-- **Prisma** ORM + **SQLite** (no separate database server; Prisma downloads its own query engine per‑platform — nothing to compile)
+- **Prisma** ORM + **PostgreSQL** hosted on **Supabase** (Prisma downloads its own query engine per‑platform — nothing to compile)
+- **Supabase** for Auth, Storage and Realtime (`@supabase/supabase-js`)
 - **Leaflet** + **Geoman** (map drawing), **Recharts** (charts), **dnd‑kit** (drag‑and‑drop)
 
 No native build tools required. Runs on macOS (incl. Apple Silicon), Windows, and Linux.
@@ -45,11 +46,29 @@ Then open **http://localhost:3000**.
 `.env`, the database file, and uploaded images are gitignored, so a fresh clone needs them created:
 
 ```bash
-echo 'DATABASE_URL="file:./dev.db"' > .env
+cp .env.example .env   # then fill in your Supabase values (see below)
 npm install
-npm run db:reset   # creates the SQLite DB and seeds sample crew, map, and metrics
+npm run db:push        # create the tables in Supabase
+npm run db:seed        # seed a demo organization + course
+npm run db:rls         # apply Row Level Security policies
 npm run dev
 ```
+
+### Supabase configuration
+
+Copy these from your Supabase project:
+
+| Variable | Where to find it | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | Settings → Database → Connection string | **Pooler**, transaction mode (port `6543`, `?pgbouncer=true`) |
+| `DIRECT_URL` | same page | **Pooler**, session mode (port `5432`) — used for migrations |
+
+> **Use the pooler for both.** The direct `db.<ref>.supabase.co` host is IPv6‑only and unreachable from networks without IPv6. On the pooler the username is `postgres.<project-ref>`, not plain `postgres`.
+>
+> **Password:** paste the value only (no surrounding brackets), and URL‑encode reserved characters — `[`→`%5B`, `]`→`%5D`, `@`→`%40`, `#`→`%23`. An unencoded character mis‑parses the URL and surfaces as a confusing “authentication failed for user `postgres`”.
+| `SUPABASE_URL` | Settings → API | |
+| `SUPABASE_ANON_KEY` | Settings → API | Publishable key (`sb_publishable_…`) — browser‑safe, constrained by RLS |
+| `SUPABASE_SECRET_KEY` | Settings → API | **Bypasses RLS. Server only.** Never prefix with `NEXT_PUBLIC_`, never commit |
 
 ### If you copied the whole folder (to keep existing data)
 
@@ -70,7 +89,10 @@ Your `prisma/dev.db`, `.env`, and `public/uploads/` come along with the folder c
 | --- | --- |
 | `npm run dev` | Start the dev server on :3000 |
 | `npm run build` / `npm start` | Production build / serve |
-| `npm run db:push` | Sync the schema to the SQLite DB |
+| `npm run db:push` | Sync the schema to Postgres (no migration file) |
+| `npm run db:migrate` | Create + apply a migration |
+| `npm run db:deploy` | Apply pending migrations (CI/production) |
+| `npm run db:rls` | Apply Row Level Security policies (`prisma/rls.sql`) |
 | `npm run db:seed` | Seed sample data (crew, levels, tasks, map, metrics) |
 | `npm run db:reset` | Reset the DB and reseed (**wipes data**) |
 | `npm run db:studio` | Open Prisma Studio to browse/edit the DB |
@@ -106,7 +128,19 @@ public/uploads/       # uploaded map images (gitignored)
 
 ## Data & persistence
 
-All data lives in a single **SQLite** file at `prisma/dev.db` (portable across machines). The schema is defined in `prisma/schema.prisma`. Field‑data values and map geometry are stored as JSON strings (SQLite has no native JSON/enum types); the allowed values live as TypeScript unions/taxonomies in `lib/`.
+Data lives in **PostgreSQL on Supabase**. The schema is defined in `prisma/schema.prisma`.
+
+The model is **multi‑tenant**: an `Organization` owns many `Course`s.
+
+- **Org‑scoped** — `Employee`, `Level`, `Skill`, `Tag`, `FeatureType`, `ParameterDef`. Shared vocabulary across every course in the org.
+- **Course‑scoped** — all operational, spatial and observational data. Every row carries an indexed `courseId`.
+- **Global** — the agronomy metric taxonomy (`MetricCategory`/`MetricField`), seeded from `lib/metrics.ts`.
+
+`Employee` belongs to the organization; `CourseMembership` links staff to the courses they work at, so one person can cover several courses.
+
+Open‑ended values (map geometry as GeoJSON, feature properties, field‑data values, chart configs) are **JSONB**, so new tracked inputs need no migration. Stable value sets are real Postgres **enums**.
+
+**Tenant isolation is enforced twice:** the app filters every query by `courseId`/`orgId` (`lib/tenant.ts`), and Row Level Security (`prisma/rls.sql`) enforces the same boundary inside Postgres.
 
 ---
 

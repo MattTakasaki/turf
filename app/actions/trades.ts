@@ -4,22 +4,26 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { canTakeShift } from "@/lib/eligibility";
+import { requireCourseId } from "@/lib/tenant";
 
 export async function offerShift(shiftId: string, note: string) {
   const user = await getCurrentUser();
   if (!user) return { error: "No current user." };
 
-  const shift = await prisma.shift.findUnique({ where: { id: shiftId } });
+  const courseId = await requireCourseId();
+  // Must be this user's own shift, at the active course.
+  const shift = await prisma.shift.findFirst({ where: { id: shiftId, courseId } });
   if (!shift || shift.employeeId !== user.id) {
     return { error: "You can only offer up your own shifts." };
   }
   const existing = await prisma.shiftTrade.findFirst({
-    where: { shiftId, status: { in: ["OPEN", "CLAIMED"] } },
+    where: { courseId, shiftId, status: { in: ["OPEN", "CLAIMED"] } },
   });
   if (existing) return { error: "This shift is already offered." };
 
   await prisma.shiftTrade.create({
     data: {
+      courseId,
       shiftId,
       offeredById: user.id,
       type: "GIVEAWAY",
@@ -51,7 +55,7 @@ export async function claimTrade(tradeId: string) {
   }
   // Can't take a shift on a day you already work.
   const conflict = await prisma.shift.findFirst({
-    where: { employeeId: user.id, date: trade.shift.date },
+    where: { courseId: trade.courseId, employeeId: user.id, date: trade.shift.date },
   });
   if (conflict) return { error: "You already have a shift that day." };
 
@@ -97,6 +101,7 @@ export async function decideTrade(tradeId: string, approve: boolean) {
     // scheduled on the same day (a shift is unique per employee+date).
     const conflict = await prisma.shift.findFirst({
       where: {
+        courseId: trade.courseId,
         employeeId: trade.claimedById,
         date: trade.shift.date,
         id: { not: trade.shiftId },

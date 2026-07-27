@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import { todayKey, prettyDay, addDays } from "@/lib/dates";
 import { PageHeader, StatCard, EmptyState, Chip } from "@/components/ui";
 
@@ -16,18 +17,40 @@ export default async function ManageOverview() {
     );
   }
 
+  const course = await getActiveCourse();
+  if (!course) {
+    return <EmptyState>No course found. Run `npm run db:seed` to create one.</EmptyState>;
+  }
+  const courseId = course.id;
+  const orgId = course.orgId;
   const today = todayKey();
 
   const [levels, crew, todaysShifts, standardTasks, dueTodayTasks, todaysAssignments, todaysReqs, pendingTrades] =
     await Promise.all([
-      prisma.level.findMany({ orderBy: { rank: "desc" }, include: { _count: { select: { employees: true } } } }),
-      prisma.employee.count({ where: { active: true, isManager: false } }),
-      prisma.shift.findMany({ where: { date: today }, include: { employee: { select: { levelId: true } } } }),
-      prisma.task.count({ where: { active: true, scheduleType: "STANDARD_DAILY" } }),
-      prisma.task.count({ where: { active: true, scheduleType: "ADDITIONAL", dueDate: today } }),
-      prisma.assignment.findMany({ where: { date: today }, select: { taskId: true } }),
-      prisma.staffingRequirement.findMany({ where: { date: today } }),
-      prisma.shiftTrade.count({ where: { status: "CLAIMED" } }),
+      prisma.level.findMany({
+        where: { orgId },
+        orderBy: { rank: "desc" },
+        include: { _count: { select: { employees: true } } },
+      }),
+      prisma.employee.count({
+        where: {
+          orgId,
+          active: true,
+          isManager: false,
+          memberships: { some: { courseId } },
+        },
+      }),
+      prisma.shift.findMany({
+        where: { courseId, date: today },
+        include: { employee: { select: { levelId: true } } },
+      }),
+      prisma.task.count({ where: { courseId, active: true, scheduleType: "STANDARD_DAILY" } }),
+      prisma.task.count({
+        where: { courseId, active: true, scheduleType: "ADDITIONAL", dueDate: today },
+      }),
+      prisma.assignment.findMany({ where: { courseId, date: today }, select: { taskId: true } }),
+      prisma.staffingRequirement.findMany({ where: { courseId, date: today } }),
+      prisma.shiftTrade.count({ where: { courseId, status: "CLAIMED" } }),
     ]);
 
   const boardTaskCount = standardTasks + dueTodayTasks;
@@ -42,6 +65,7 @@ export default async function ManageOverview() {
 
   const upcomingAdditional = await prisma.task.findMany({
     where: {
+      courseId,
       active: true,
       scheduleType: "ADDITIONAL",
       dueDate: { gte: today, lte: addDays(today, 7) },

@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import { computeChartData } from "@/lib/chartServer";
 import { CHART_PRESETS } from "@/lib/chartPresets";
 import { ChartConfig, ChartType } from "@/lib/chartData";
@@ -18,10 +19,16 @@ export default async function StatisticsPage() {
     return <EmptyState>Manager view. Switch to a manager to see this.</EmptyState>;
   }
 
+  const course = await getActiveCourse();
+  if (!course) {
+    return <EmptyState>No course found. Run `npm run db:seed` to create one.</EmptyState>;
+  }
+  const courseId = course.id;
+
   const [categories, allFields, savedRaw] = await Promise.all([
     prisma.metricCategory.findMany({ orderBy: { sortOrder: "asc" } }),
     prisma.metricField.findMany({ orderBy: [{ categoryKey: "asc" }, { sortOrder: "asc" }] }),
-    prisma.savedChart.findMany({ orderBy: { sortOrder: "asc" } }),
+    prisma.savedChart.findMany({ where: { courseId }, orderBy: { sortOrder: "asc" } }),
   ]);
 
   // preset + saved chart data (computed server-side)
@@ -30,7 +37,7 @@ export default async function StatisticsPage() {
   );
   const savedData = await Promise.all(
     savedRaw.map(async (s) => {
-      const config = JSON.parse(s.config) as ChartConfig;
+      const config = s.config as unknown as ChartConfig;
       return { id: s.id, name: s.name, chartType: config.chartType, data: await computeChartData(config) };
     })
   );

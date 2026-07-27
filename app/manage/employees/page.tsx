@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import { PageHeader, EmptyState } from "@/components/ui";
 import { EmployeeManager } from "@/components/EmployeeManager";
 
@@ -9,13 +10,24 @@ export default async function CrewPage() {
     return <EmptyState>Manager view. Switch to a manager to see this.</EmptyState>;
   }
 
+  const course = await getActiveCourse();
+  if (!course) {
+    return <EmptyState>No course found. Run `npm run db:seed` to create one.</EmptyState>;
+  }
+  const courseId = course.id;
+  const orgId = course.orgId;
+
   const [employees, levels, skills] = await Promise.all([
     prisma.employee.findMany({
+      where: { orgId, memberships: { some: { courseId } } },
       include: { level: true, skills: { where: { status: "APPROVED" } } },
       orderBy: [{ isManager: "desc" }, { level: { rank: "desc" } }, { name: "asc" }],
     }),
-    prisma.level.findMany({ orderBy: { rank: "asc" } }),
-    prisma.skill.findMany({ orderBy: [{ category: "asc" }, { name: "asc" }] }),
+    prisma.level.findMany({ where: { orgId }, orderBy: { rank: "asc" } }),
+    prisma.skill.findMany({
+      where: { orgId },
+      orderBy: [{ category: "asc" }, { name: "asc" }],
+    }),
   ]);
 
   return (

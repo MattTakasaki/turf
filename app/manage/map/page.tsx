@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import { seedMap } from "@/prisma/seedMap";
 import { EmptyState } from "@/components/ui";
 import MapClient from "@/components/map/MapClient";
@@ -12,20 +13,34 @@ export default async function CourseMapPage() {
     return <EmptyState>Manager view. Switch to a manager to see this.</EmptyState>;
   }
 
-  let map = await prisma.courseMap.findFirst();
-  if (!map) map = await seedMap(prisma);
+  const course = await getActiveCourse();
+  if (!course) {
+    return <EmptyState>No course found. Run `npm run db:seed` to create one.</EmptyState>;
+  }
+
+  let map = await prisma.courseMap.findFirst({ where: { courseId: course.id } });
+  if (!map) map = await seedMap(prisma, { orgId: course.orgId, courseId: course.id });
 
   const [featureTypes, layers, features, overlays, sections, paramDefs] = await Promise.all([
-    prisma.featureType.findMany({ orderBy: { sortOrder: "asc" } }),
+    prisma.featureType.findMany({
+      where: { orgId: course.orgId },
+      orderBy: { sortOrder: "asc" },
+    }),
     prisma.mapLayer.findMany({ where: { mapId: map.id }, orderBy: { sortOrder: "asc" } }),
-    prisma.mapFeature.findMany({ where: { mapId: map.id } }),
+    prisma.mapFeature.findMany({
+      where: { mapId: map.id },
+      include: { featureType: { select: { key: true } } },
+    }),
     prisma.mapImageOverlay.findMany({ where: { mapId: map.id }, orderBy: { sortOrder: "asc" } }),
     prisma.courseSection.findMany({
       where: { mapId: map.id },
       orderBy: { sortOrder: "asc" },
       include: { holes: { orderBy: { sortOrder: "asc" } } },
     }),
-    prisma.parameterDef.findMany({ orderBy: { sortOrder: "asc" } }),
+    prisma.parameterDef.findMany({
+      where: { orgId: course.orgId },
+      orderBy: { sortOrder: "asc" },
+    }),
   ]);
 
   return (
@@ -60,11 +75,11 @@ export default async function CourseMapPage() {
         layers={layers.map((l) => ({ id: l.id, name: l.name, visible: l.visible, sortOrder: l.sortOrder }))}
         features={features.map((f) => ({
           id: f.id,
-          typeKey: f.typeKey,
+          typeKey: f.featureType.key,
           name: f.name,
           layerId: f.layerId,
-          geometry: f.geometry,
-          properties: f.properties,
+          geometry: JSON.stringify(f.geometry),
+          properties: JSON.stringify(f.properties ?? {}),
           holeId: f.holeId,
         }))}
         sections={sections.map((s) => ({
@@ -82,8 +97,8 @@ export default async function CourseMapPage() {
           label: p.label,
           valueType: p.valueType,
           unit: p.unit,
-          options: JSON.parse(p.options) as string[],
-          appliesTo: JSON.parse(p.appliesTo) as string[],
+          options: (p.options ?? []) as string[],
+          appliesTo: (p.appliesTo ?? ["*"]) as string[],
           builtin: p.builtin,
         }))}
         overlays={overlays.map((o) => ({

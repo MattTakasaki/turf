@@ -1,14 +1,29 @@
 "use server";
 
+import type { FeatureGeometry, ValueType } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { requireOrgId } from "@/lib/tenant";
 
 // The map editor keeps its own client state and persists through these actions
 // WITHOUT revalidating the route — so drawing never remounts/re-centers the map.
+//
+// The client contract is unchanged: geometry/properties still travel as JSON
+// strings. They are parsed here at the boundary because the columns are now
+// real JSONB, which keeps the map components untouched.
 
 async function requireManager() {
   const user = await getCurrentUser();
   return user?.isManager ? user : null;
+}
+
+function parseJson(s: string | undefined, fallback: unknown) {
+  if (!s) return fallback;
+  try {
+    return JSON.parse(s);
+  } catch {
+    return fallback;
+  }
 }
 
 export interface NewFeatureInput {
@@ -23,14 +38,23 @@ export interface NewFeatureInput {
 
 export async function createFeature(input: NewFeatureInput) {
   if (!(await requireManager())) return { error: "Manager only." };
+  const orgId = await requireOrgId();
+  // typeKey comes from the palette; resolve it to the org's FeatureType row so
+  // the stored feature holds a real foreign key.
+  const ft = await prisma.featureType.findUnique({
+    where: { orgId_key: { orgId, key: input.typeKey } },
+    select: { id: true },
+  });
+  if (!ft) return { error: `Unknown feature type "${input.typeKey}".` };
+
   const f = await prisma.mapFeature.create({
     data: {
       mapId: input.mapId,
-      typeKey: input.typeKey,
+      featureTypeId: ft.id,
       name: input.name,
-      geometry: input.geometry,
+      geometry: parseJson(input.geometry, {}),
       layerId: input.layerId ?? null,
-      properties: input.properties ?? "{}",
+      properties: parseJson(input.properties, {}),
       holeId: input.holeId ?? null,
     },
   });
@@ -39,7 +63,10 @@ export async function createFeature(input: NewFeatureInput) {
 
 export async function updateFeatureGeometry(id: string, geometry: string) {
   if (!(await requireManager())) return { error: "Manager only." };
-  await prisma.mapFeature.update({ where: { id }, data: { geometry } });
+  await prisma.mapFeature.update({
+    where: { id },
+    data: { geometry: parseJson(geometry, {}) },
+  });
   return { ok: true };
 }
 
@@ -54,7 +81,30 @@ export async function updateFeature(
   }
 ) {
   if (!(await requireManager())) return { error: "Manager only." };
-  await prisma.mapFeature.update({ where: { id }, data });
+  const orgId = await requireOrgId();
+
+  let featureTypeId: string | undefined;
+  if (data.typeKey !== undefined) {
+    const ft = await prisma.featureType.findUnique({
+      where: { orgId_key: { orgId, key: data.typeKey } },
+      select: { id: true },
+    });
+    if (!ft) return { error: `Unknown feature type "${data.typeKey}".` };
+    featureTypeId = ft.id;
+  }
+
+  await prisma.mapFeature.update({
+    where: { id },
+    data: {
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(featureTypeId !== undefined ? { featureTypeId } : {}),
+      ...(data.layerId !== undefined ? { layerId: data.layerId } : {}),
+      ...(data.holeId !== undefined ? { holeId: data.holeId } : {}),
+      ...(data.properties !== undefined
+        ? { properties: parseJson(data.properties, {}) }
+        : {}),
+    },
+  });
   return { ok: true };
 }
 
@@ -75,7 +125,7 @@ async function uniqueKey(base: string, exists: (k: string) => Promise<boolean>) 
   return key;
 }
 
-// --- Feature types (the plot palette taxonomy) ---------------------------
+// --- Feature types (the plot palette taxonomy, org-scoped) ---------------
 
 export async function createFeatureType(input: {
   label: string;
@@ -85,18 +135,26 @@ export async function createFeatureType(input: {
   icon?: string | null;
 }) {
   if (!(await requireManager())) return { error: "Manager only." };
+  const orgId = await requireOrgId();
   const label = input.label.trim();
   if (!label) return { error: "Label is required." };
+
   const key = await uniqueKey(slugify(label), async (k) =>
-    Boolean(await prisma.featureType.findUnique({ where: { key: k } }))
+    Boolean(
+      await prisma.featureType.findUnique({ where: { orgId_key: { orgId, key: k } } })
+    )
   );
-  const max = await prisma.featureType.aggregate({ _max: { sortOrder: true } });
+  const max = await prisma.featureType.aggregate({
+    where: { orgId },
+    _max: { sortOrder: true },
+  });
   const ft = await prisma.featureType.create({
     data: {
+      orgId,
       key,
       label,
       category: input.category,
-      geometry: input.geometry,
+      geometry: input.geometry as FeatureGeometry,
       color: input.color,
       icon: input.icon || null,
       sortOrder: (max._max.sortOrder ?? 0) + 1,
@@ -115,7 +173,7 @@ export async function createFeatureType(input: {
   };
 }
 
-// --- Parameter definitions (the optional tag/param menu schema) ----------
+// --- Parameter definitions (optional tag/param menu schema, org-scoped) ---
 
 export async function createParameterDef(input: {
   label: string;
@@ -125,20 +183,28 @@ export async function createParameterDef(input: {
   appliesTo?: string[];
 }) {
   if (!(await requireManager())) return { error: "Manager only." };
+  const orgId = await requireOrgId();
   const label = input.label.trim();
   if (!label) return { error: "Label is required." };
+
   const key = await uniqueKey(slugify(label), async (k) =>
-    Boolean(await prisma.parameterDef.findUnique({ where: { key: k } }))
+    Boolean(
+      await prisma.parameterDef.findUnique({ where: { orgId_key: { orgId, key: k } } })
+    )
   );
-  const max = await prisma.parameterDef.aggregate({ _max: { sortOrder: true } });
+  const max = await prisma.parameterDef.aggregate({
+    where: { orgId },
+    _max: { sortOrder: true },
+  });
   const p = await prisma.parameterDef.create({
     data: {
+      orgId,
       key,
       label,
-      valueType: input.valueType,
+      valueType: input.valueType as ValueType,
       unit: input.unit || null,
-      options: JSON.stringify(input.options ?? []),
-      appliesTo: JSON.stringify(input.appliesTo ?? ["*"]),
+      options: input.options ?? [],
+      appliesTo: input.appliesTo ?? ["*"],
       sortOrder: (max._max.sortOrder ?? 0) + 1,
     },
   });
@@ -167,14 +233,17 @@ export async function updateParameterDef(
   }
 ) {
   if (!(await requireManager())) return { error: "Manager only." };
+  const orgId = await requireOrgId();
   await prisma.parameterDef.update({
-    where: { key },
+    where: { orgId_key: { orgId, key } },
     data: {
       ...(data.label !== undefined ? { label: data.label } : {}),
-      ...(data.valueType !== undefined ? { valueType: data.valueType } : {}),
+      ...(data.valueType !== undefined
+        ? { valueType: data.valueType as ValueType }
+        : {}),
       ...(data.unit !== undefined ? { unit: data.unit || null } : {}),
-      ...(data.options !== undefined ? { options: JSON.stringify(data.options) } : {}),
-      ...(data.appliesTo !== undefined ? { appliesTo: JSON.stringify(data.appliesTo) } : {}),
+      ...(data.options !== undefined ? { options: data.options } : {}),
+      ...(data.appliesTo !== undefined ? { appliesTo: data.appliesTo } : {}),
     },
   });
   return { ok: true };
@@ -182,7 +251,8 @@ export async function updateParameterDef(
 
 export async function deleteParameterDef(key: string) {
   if (!(await requireManager())) return { error: "Manager only." };
-  await prisma.parameterDef.delete({ where: { key } });
+  const orgId = await requireOrgId();
+  await prisma.parameterDef.delete({ where: { orgId_key: { orgId, key } } });
   return { ok: true };
 }
 
@@ -194,10 +264,27 @@ export async function deleteFeature(id: string) {
 
 export async function updateMapConfig(
   mapId: string,
-  data: { baseLayer?: string; gridOn?: boolean; centerLat?: number; centerLng?: number; zoom?: number }
+  data: {
+    baseLayer?: string;
+    gridOn?: boolean;
+    centerLat?: number;
+    centerLng?: number;
+    zoom?: number;
+  }
 ) {
   if (!(await requireManager())) return { error: "Manager only." };
-  await prisma.courseMap.update({ where: { id: mapId }, data });
+  await prisma.courseMap.update({
+    where: { id: mapId },
+    data: {
+      ...(data.baseLayer !== undefined
+        ? { baseLayer: data.baseLayer as "satellite" | "street" | "topo" }
+        : {}),
+      ...(data.gridOn !== undefined ? { gridOn: data.gridOn } : {}),
+      ...(data.centerLat !== undefined ? { centerLat: data.centerLat } : {}),
+      ...(data.centerLng !== undefined ? { centerLng: data.centerLng } : {}),
+      ...(data.zoom !== undefined ? { zoom: data.zoom } : {}),
+    },
+  });
   return { ok: true };
 }
 

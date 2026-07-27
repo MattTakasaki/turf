@@ -2,13 +2,25 @@ import { PrismaClient } from "@prisma/client";
 import { FEATURE_TYPES, DEFAULT_LAYERS } from "../lib/featureTypes";
 import { DEFAULT_COURSE } from "../lib/course";
 
-// Idempotent: seeds the feature-type taxonomy and ensures one CourseMap exists
-// with its default layers. Safe to run repeatedly without wiping drawn features.
-export async function seedMap(prisma: PrismaClient) {
+export interface SeedMapScope {
+  orgId: string;
+  courseId: string;
+}
+
+/**
+ * Seeds the org's map vocabulary (feature types, parameter defs) and ensures
+ * the course has a CourseMap with default layers, sections and holes.
+ *
+ * Idempotent: safe to re-run without wiping drawn features or user edits.
+ * Feature types and parameter defs are org-scoped, the map is course-scoped.
+ */
+export async function seedMap(prisma: PrismaClient, scope: SeedMapScope) {
+  const { orgId, courseId } = scope;
+
   for (const ft of FEATURE_TYPES) {
     await prisma.featureType.upsert({
-      where: { key: ft.key },
-      create: ft,
+      where: { orgId_key: { orgId, key: ft.key } },
+      create: { ...ft, orgId, icon: ft.icon ?? null },
       update: {
         label: ft.label,
         category: ft.category,
@@ -20,13 +32,17 @@ export async function seedMap(prisma: PrismaClient) {
     });
   }
 
-  let map = await prisma.courseMap.findFirst();
+  // Prefer the course's own geo-reference; fall back to the packaged default.
+  const course = await prisma.course.findUnique({ where: { id: courseId } });
+
+  let map = await prisma.courseMap.findFirst({ where: { courseId } });
   if (!map) {
     map = await prisma.courseMap.create({
       data: {
-        name: DEFAULT_COURSE.name,
-        centerLat: DEFAULT_COURSE.centerLat,
-        centerLng: DEFAULT_COURSE.centerLng,
+        courseId,
+        name: course?.name ?? DEFAULT_COURSE.name,
+        centerLat: course?.latitude ?? DEFAULT_COURSE.centerLat,
+        centerLng: course?.longitude ?? DEFAULT_COURSE.centerLng,
         zoom: DEFAULT_COURSE.zoom,
         minZoom: DEFAULT_COURSE.minZoom,
         maxZoom: DEFAULT_COURSE.maxZoom,
@@ -45,13 +61,14 @@ export async function seedMap(prisma: PrismaClient) {
   }
 
   // Default optional parameter/tag schema (editable in the UI).
+  // options/appliesTo are JSONB now, so real arrays go straight in.
   const params = [
     {
       key: "grass_type",
       label: "Grass type",
-      valueType: "select",
+      valueType: "select" as const,
       unit: null as string | null,
-      options: JSON.stringify([
+      options: [
         "Creeping bentgrass",
         "Poa annua (annual bluegrass)",
         "Bentgrass / Poa mix",
@@ -59,62 +76,66 @@ export async function seedMap(prisma: PrismaClient) {
         "Perennial ryegrass",
         "Fine fescue",
         "Tall fescue",
-      ]),
-      appliesTo: JSON.stringify(["surface"]),
+      ],
+      appliesTo: ["surface"],
       sortOrder: 0,
     },
     {
       key: "mowing_height",
       label: "Mowing height",
-      valueType: "number",
+      valueType: "number" as const,
       unit: "mm",
-      options: "[]",
-      appliesTo: JSON.stringify(["surface"]),
+      options: [] as string[],
+      appliesTo: ["surface"],
       sortOrder: 1,
     },
     {
       key: "sprinkler_radius",
       label: "Sprinkler radius",
-      valueType: "number",
+      valueType: "number" as const,
       unit: "m",
-      options: "[]",
-      appliesTo: JSON.stringify(["irrigation"]),
+      options: [] as string[],
+      appliesTo: ["irrigation"],
       sortOrder: 2,
     },
     {
       key: "notes",
       label: "Notes",
-      valueType: "text",
+      valueType: "text" as const,
       unit: null,
-      options: "[]",
-      appliesTo: JSON.stringify(["*"]),
+      options: [] as string[],
+      appliesTo: ["*"],
       sortOrder: 3,
     },
   ];
   for (const p of params) {
     await prisma.parameterDef.upsert({
-      where: { key: p.key },
-      create: { ...p, builtin: true },
+      where: { orgId_key: { orgId, key: p.key } },
+      create: { ...p, orgId, builtin: true },
       update: {}, // don't clobber user edits to builtins on reseed
     });
   }
 
-  // Default course hierarchy (a 27-hole club: three nines). Editable later.
+  // Default course hierarchy. Three nines for a 27-hole club, otherwise a
+  // single 18 (or whatever holeCount the course declares).
   const sectionCount = await prisma.courseSection.count({ where: { mapId: map.id } });
   if (sectionCount === 0) {
-    const nines = ["South", "North", "West"];
+    const holeCount = course?.holeCount ?? 18;
+    const nines =
+      holeCount >= 27 ? ["South", "North", "West"] : holeCount > 9 ? ["Front", "Back"] : ["Main"];
+    const per = Math.max(1, Math.round(holeCount / nines.length));
     for (let s = 0; s < nines.length; s++) {
       const section = await prisma.courseSection.create({
         data: { mapId: map.id, name: nines[s], sortOrder: s },
       });
-      for (let h = 1; h <= 9; h++) {
+      for (let h = 1; h <= per; h++) {
         await prisma.hole.create({
           data: {
             mapId: map.id,
             sectionId: section.id,
             number: h,
             label: `${nines[s]} ${h}`,
-            sortOrder: s * 9 + h,
+            sortOrder: s * per + h,
           },
         });
       }
@@ -122,19 +143,4 @@ export async function seedMap(prisma: PrismaClient) {
   }
 
   return map;
-}
-
-// Allow running standalone: `npx tsx prisma/seedMap.ts`
-if (process.argv[1] && process.argv[1].endsWith("seedMap.ts")) {
-  const prisma = new PrismaClient();
-  seedMap(prisma)
-    .then(async (m) => {
-      console.log(`Map seeded: ${m.name} (${m.id}); ${FEATURE_TYPES.length} feature types.`);
-      await prisma.$disconnect();
-    })
-    .catch(async (e) => {
-      console.error(e);
-      await prisma.$disconnect();
-      process.exit(1);
-    });
 }

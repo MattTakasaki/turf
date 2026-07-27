@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { parseDayKey, toDayString, weekDays } from "@/lib/dates";
 import { generateSchedule } from "@/lib/scheduler";
+import { requireCourseId } from "@/lib/tenant";
 
 async function requireManager() {
   const user = await getCurrentUser();
@@ -17,11 +18,12 @@ export async function setRequirement(
   count: number
 ) {
   if (!(await requireManager())) return { error: "Manager only." };
+  const courseId = await requireCourseId();
   const date = parseDayKey(dateStr);
   const safe = Math.max(0, Math.floor(count));
   await prisma.staffingRequirement.upsert({
-    where: { date_levelId: { date, levelId } },
-    create: { date, levelId, count: safe },
+    where: { courseId_date_levelId: { courseId, date, levelId } },
+    create: { courseId, date, levelId, count: safe },
     update: { count: safe },
   });
   revalidatePath("/manage/schedule");
@@ -33,6 +35,7 @@ export async function setRequirement(
 export async function runAutoSchedule(weekStartStr: string) {
   if (!(await requireManager())) return { error: "Manager only." };
 
+  const courseId = await requireCourseId();
   const start = parseDayKey(weekStartStr);
   const days = weekDays(start);
   const dayStrings = days.map(toDayString);
@@ -40,16 +43,17 @@ export async function runAutoSchedule(weekStartStr: string) {
   dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
 
   const [employees, requirements, availability] = await Promise.all([
+    // Only staff who are members of this course can be scheduled on it.
     prisma.employee.findMany({
-      where: { active: true },
+      where: { active: true, memberships: { some: { courseId } } },
       include: { level: true },
     }),
     prisma.staffingRequirement.findMany({
-      where: { date: { gte: days[0], lte: days[6] } },
+      where: { courseId, date: { gte: days[0], lte: days[6] } },
       include: { level: true },
     }),
     prisma.availability.findMany({
-      where: { date: { gte: days[0], lte: days[6] }, available: true },
+      where: { courseId, date: { gte: days[0], lte: days[6] }, available: true },
     }),
   ]);
 
@@ -74,7 +78,7 @@ export async function runAutoSchedule(weekStartStr: string) {
 
   // Replace only AUTO shifts in the window; keep MANUAL ones.
   const manual = await prisma.shift.findMany({
-    where: { date: { gte: days[0], lt: dayEnd }, source: "MANUAL" },
+    where: { courseId, date: { gte: days[0], lt: dayEnd }, source: "MANUAL" },
     select: { employeeId: true, date: true },
   });
   const manualKeys = new Set(
@@ -85,13 +89,14 @@ export async function runAutoSchedule(weekStartStr: string) {
 
   await prisma.$transaction([
     prisma.shift.deleteMany({
-      where: { date: { gte: days[0], lt: dayEnd }, source: "AUTO" },
+      where: { courseId, date: { gte: days[0], lt: dayEnd }, source: "AUTO" },
     }),
     ...result.shifts
       .filter((s) => !manualKeys.has(`${s.day}|${s.employeeId}`))
       .map((s) =>
         prisma.shift.create({
           data: {
+            courseId,
             employeeId: s.employeeId,
             date: dayFromString.get(s.day)!,
             source: "AUTO",
@@ -108,15 +113,16 @@ export async function runAutoSchedule(weekStartStr: string) {
 // Manual toggle of a single employee/day shift.
 export async function toggleShift(employeeId: string, dateStr: string) {
   if (!(await requireManager())) return { error: "Manager only." };
+  const courseId = await requireCourseId();
   const date = parseDayKey(dateStr);
   const existing = await prisma.shift.findUnique({
-    where: { employeeId_date: { employeeId, date } },
+    where: { courseId_employeeId_date: { courseId, employeeId, date } },
   });
   if (existing) {
     await prisma.shift.delete({ where: { id: existing.id } });
   } else {
     await prisma.shift.create({
-      data: { employeeId, date, source: "MANUAL" },
+      data: { courseId, employeeId, date, source: "MANUAL" },
     });
   }
   revalidatePath("/manage/schedule");

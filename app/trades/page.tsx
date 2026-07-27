@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import { todayKey, addDays, prettyDay } from "@/lib/dates";
 import { PageHeader, EmptyState, Chip, LevelBadge } from "@/components/ui";
 import { ActionButton } from "@/components/ActionButton";
@@ -13,11 +14,15 @@ export default async function TradesPage() {
   const user = await getCurrentUser();
   if (!user) return <EmptyState>No user selected.</EmptyState>;
 
+  const course = await getActiveCourse();
+  if (!course) return <EmptyState>No course found.</EmptyState>;
+  const courseId = course.id;
+
   const today = todayKey();
 
   const [openTrades, myShifts] = await Promise.all([
     prisma.shiftTrade.findMany({
-      where: { status: "OPEN", offeredById: { not: user.id } },
+      where: { courseId, status: "OPEN", offeredById: { not: user.id } },
       include: {
         shift: true,
         offeredBy: { include: { level: true } },
@@ -25,7 +30,7 @@ export default async function TradesPage() {
       orderBy: { createdAt: "desc" },
     }),
     prisma.shift.findMany({
-      where: { employeeId: user.id, date: { gte: today, lt: addDays(today, 21) } },
+      where: { courseId, employeeId: user.id, date: { gte: today, lt: addDays(today, 21) } },
       orderBy: { date: "asc" },
       include: {
         trades: {
