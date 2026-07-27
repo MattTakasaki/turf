@@ -6,7 +6,7 @@
       {
         "id": "86311b45e6d5ccc1",
         "type": "tabs",
-        "dimension": 33.31218274111675,
+        "dimension": 51.45985401459854,
         "children": [
           {
             "id": "36b6cb53f55a3da5",
@@ -21,16 +21,9 @@
               "icon": "lucide-file",
               "title": "backend"
             }
-          }
-        ]
-      },
-      {
-        "id": "3dfb8e6c5ad60a6a",
-        "type": "tabs",
-        "dimension": 19.796954314720814,
-        "children": [
+          },
           {
-            "id": "2eb039b4e275e3d4",
+            "id": "840bfbb13c636bbf",
             "type": "leaf",
             "state": {
               "type": "markdown",
@@ -42,59 +35,17 @@
               "icon": "lucide-file",
               "title": "Core"
             }
-          },
-          {
-            "id": "97ba15e54e951130",
-            "type": "leaf",
-            "state": {
-              "type": "markdown",
-              "state": {
-                "file": "Web Application/Web Application.md",
-                "mode": "source",
-                "source": false
-              },
-              "icon": "lucide-file",
-              "title": "Web Application"
-            }
-          },
-          {
-            "id": "c080516f19bda6ef",
-            "type": "leaf",
-            "state": {
-              "type": "markdown",
-              "state": {
-                "file": "Web Application/Web Application.md",
-                "mode": "source",
-                "source": false
-              },
-              "icon": "lucide-file",
-              "title": "Web Application"
-            }
-          },
-          {
-            "id": "8df13429f8a4ca56",
-            "type": "leaf",
-            "state": {
-              "type": "markdown",
-              "state": {
-                "file": "Web Application/Frontend/frontend.md",
-                "mode": "source",
-                "source": false
-              },
-              "icon": "lucide-file",
-              "title": "frontend"
-            }
           }
         ],
-        "currentTab": 3
+        "currentTab": 1
       },
       {
-        "id": "6b15c58366b7c29a",
+        "id": "3dfb8e6c5ad60a6a",
         "type": "tabs",
-        "dimension": 46.890862944162436,
+        "dimension": 48.54014598540146,
         "children": [
           {
-            "id": "5b03249badd9cef2",
+            "id": "14a5f5843da02fd4",
             "type": "leaf",
             "state": {
               "type": "graph",
@@ -262,16 +213,25 @@
       "bases:Create new base": false
     }
   },
-  "active": "5b03249badd9cef2",
+  "active": "3b9c358c3b5d17d3",
   "lastOpenFiles": [
     "Web Application/Backend/backend.md",
-    "Web Application/Frontend/frontend.md",
-    "Untitled.md",
     "Core.md",
+    "Web Application/Frontend/frontend.md",
+    "Web Application/Backend/data representation.md",
+    "Web Application/Backend/map display.md",
+    "Web Application/Backend/data manipulation.md",
+    "Database/database.md",
+    "Database/database access.md",
+    "Database/database hosting.md",
+    "Database/database structure.md",
+    "Untitled.md",
+    "Database",
+    "Web Application/Backend/data input.md",
+    "Web Application/Web Application.md",
     "Web Application/Backend",
     "Web Application/Frontend",
     "Database",
-    "Web Application/Web Application.md",
     "Mobile Application",
     "Web Application",
     "turf/map/Map implementation.md",
