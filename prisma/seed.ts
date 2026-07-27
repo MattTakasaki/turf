@@ -7,23 +7,32 @@ import { dayKey, addDays, toDayString } from "../lib/dates";
 
 const prisma = new PrismaClient();
 
+// Demo tenant. Everything below hangs off this organization and course, so a
+// second course (or a second org) can be seeded by calling main() again with
+// different constants — nothing here assumes a single-course world.
+const ORG = { name: "Takasaki Golf Group", slug: "takasaki-golf" };
+const COURSE = {
+  name: "Ottawa Hunt and Golf Club",
+  slug: "ottawa-hunt",
+  latitude: 45.3405,
+  longitude: -75.6847,
+  timezone: "America/Toronto",
+  holeCount: 27,
+};
+
 async function main() {
-  console.log("Resetting data...");
-  // Order matters for FK cleanup.
-  await prisma.shiftTrade.deleteMany();
-  await prisma.assignment.deleteMany();
-  await prisma.shift.deleteMany();
-  await prisma.availability.deleteMany();
-  await prisma.staffingRequirement.deleteMany();
-  await prisma.taskTag.deleteMany();
-  await prisma.taskRequiredSkill.deleteMany();
-  await prisma.task.deleteMany();
-  await prisma.tag.deleteMany();
-  await prisma.courseArea.deleteMany();
-  await prisma.employeeSkill.deleteMany();
-  await prisma.employee.deleteMany();
-  await prisma.skill.deleteMany();
-  await prisma.level.deleteMany();
+  console.log("Resetting demo tenant...");
+  // Deleting the organization cascades to its courses and everything under
+  // them, so other tenants in the database are left untouched.
+  await prisma.organization.deleteMany({ where: { slug: ORG.slug } });
+
+  console.log(`Creating organization "${ORG.name}" and course "${COURSE.name}"...`);
+  const org = await prisma.organization.create({ data: ORG });
+  const course = await prisma.course.create({
+    data: { ...COURSE, orgId: org.id },
+  });
+  const orgId = org.id;
+  const courseId = course.id;
 
   // -- Levels -------------------------------------------------------------
   console.log("Seeding levels...");
@@ -35,7 +44,7 @@ async function main() {
   ];
   const levels: Record<number, string> = {};
   for (const l of levelDefs) {
-    const row = await prisma.level.create({ data: l });
+    const row = await prisma.level.create({ data: { ...l, orgId } });
     levels[l.rank] = row.id;
   }
 
@@ -62,7 +71,7 @@ async function main() {
   ];
   const skills: Record<string, string> = {};
   for (const s of skillDefs) {
-    const row = await prisma.skill.create({ data: s });
+    const row = await prisma.skill.create({ data: { ...s, orgId } });
     skills[s.name] = row.id;
   }
 
@@ -71,17 +80,17 @@ async function main() {
   const areas: Record<string, string> = {};
   for (let i = 1; i <= 18; i++) {
     const g = await prisma.courseArea.create({
-      data: { name: `Green #${i}`, kind: "GREEN" },
+      data: { name: `Green #${i}`, kind: "GREEN", courseId },
     });
     areas[`Green #${i}`] = g.id;
   }
   for (const a of [
-    { name: "Fairway #7", kind: "FAIRWAY" },
-    { name: "Practice Putting Green", kind: "PRACTICE" },
-    { name: "Driving Range", kind: "PRACTICE" },
-    { name: "Clubhouse Grounds", kind: "CLUBHOUSE" },
+    { name: "Fairway #7", kind: "FAIRWAY" as const },
+    { name: "Practice Putting Green", kind: "PRACTICE" as const },
+    { name: "Driving Range", kind: "PRACTICE" as const },
+    { name: "Clubhouse Grounds", kind: "CLUBHOUSE" as const },
   ]) {
-    const row = await prisma.courseArea.create({ data: a });
+    const row = await prisma.courseArea.create({ data: { ...a, courseId } });
     areas[a.name] = row.id;
   }
 
@@ -130,6 +139,7 @@ async function main() {
   for (const e of empDefs) {
     const row = await prisma.employee.create({
       data: {
+        orgId,
         name: e.name,
         email: e.email,
         levelId: levels[e.rank],
@@ -138,8 +148,16 @@ async function main() {
         skills: {
           create: e.skills.map((sn) => ({
             skillId: skills[sn],
-            status: "APPROVED",
+            status: "APPROVED" as const,
           })),
+        },
+        // Staff work at this course; a second membership row is all it takes
+        // to have someone cover another course in the org.
+        memberships: {
+          create: {
+            courseId,
+            role: e.isManager ? ("SUPERINTENDENT" as const) : ("STAFF" as const),
+          },
         },
       },
     });
@@ -160,7 +178,7 @@ async function main() {
     { name: "Weather-Dependent", color: "#64748b" },
     { name: "Detail", color: "#22c55e" },
   ]) {
-    const row = await prisma.tag.create({ data: t });
+    const row = await prisma.tag.create({ data: { ...t, orgId } });
     tags[t.name] = row.id;
   }
 
@@ -218,6 +236,7 @@ async function main() {
   for (const t of taskDefs) {
     const row = await prisma.task.create({
       data: {
+        courseId,
         title: t.title,
         description: t.description,
         category: t.category,
@@ -251,11 +270,11 @@ async function main() {
       if (!unavailable) {
         availabilitySet.add(`${dayStrings[di]}|${employees[ei].id}`);
         await prisma.availability.create({
-          data: { employeeId: employees[ei].id, date: days[di], available: true },
+          data: { courseId, employeeId: employees[ei].id, date: days[di], available: true },
         });
       } else {
         await prisma.availability.create({
-          data: { employeeId: employees[ei].id, date: days[di], available: false, note: "Requested off" },
+          data: { courseId, employeeId: employees[ei].id, date: days[di], available: false, note: "Requested off" },
         });
       }
     }
@@ -265,7 +284,7 @@ async function main() {
   for (let di = 0; di < days.length; di++) {
     for (const rank of [1, 2, 3, 4]) {
       await prisma.staffingRequirement.create({
-        data: { date: days[di], levelId: levels[rank], count: targetsByRank[rank] },
+        data: { courseId, date: days[di], levelId: levels[rank], count: targetsByRank[rank] },
       });
     }
   }
@@ -288,7 +307,7 @@ async function main() {
   const dayFromString = new Map(dayStrings.map((s, i) => [s, days[i]]));
   for (const s of result.shifts) {
     await prisma.shift.create({
-      data: { employeeId: s.employeeId, date: dayFromString.get(s.day)!, source: "AUTO" },
+      data: { courseId, employeeId: s.employeeId, date: dayFromString.get(s.day)!, source: "AUTO" },
     });
   }
   console.log(
@@ -321,7 +340,7 @@ async function main() {
     const take = t.def.priority === 1 ? 2 : 1;
     for (const e of eligibleWorking.slice(0, take)) {
       await prisma.assignment.create({
-        data: { date: days[0], taskId: t.id, employeeId: e.id, status: "ASSIGNED" },
+        data: { courseId, date: days[0], taskId: t.id, employeeId: e.id, status: "ASSIGNED" },
       });
     }
     void empLookup;
@@ -338,6 +357,7 @@ async function main() {
   if (emilyShift) {
     await prisma.shiftTrade.create({
       data: {
+        courseId,
         shiftId: emilyShift.id,
         offeredById: emily.id,
         type: "GIVEAWAY",
@@ -365,6 +385,7 @@ async function main() {
     if (claimant) {
       await prisma.shiftTrade.create({
         data: {
+          courseId,
           shiftId: derekShift.id,
           offeredById: derek.id,
           claimedById: claimant.id,
@@ -377,7 +398,7 @@ async function main() {
   }
 
   console.log("Seeding course map + feature types...");
-  await seedMap(prisma);
+  await seedMap(prisma, { orgId, courseId });
 
   console.log("Seeding field-data metrics...");
   await seedMetrics(prisma);

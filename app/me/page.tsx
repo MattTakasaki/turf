@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import { todayKey, addDays, prettyDay, toDayString } from "@/lib/dates";
 import { LevelBadge, Chip, StatCard, PageHeader, EmptyState } from "@/components/ui";
 
@@ -11,15 +12,18 @@ export default async function MyDayPage() {
   if (!user) return <EmptyState>No user selected.</EmptyState>;
 
   const today = todayKey();
+  const course = await getActiveCourse();
+  if (!course) return <EmptyState>No course found.</EmptyState>;
+  const courseId = course.id;
   const weekEnd = addDays(today, 7);
 
   const [shifts, todaysAssignments, skills, openTrades] = await Promise.all([
     prisma.shift.findMany({
-      where: { employeeId: user.id, date: { gte: today, lt: addDays(today, 14) } },
+      where: { courseId, employeeId: user.id, date: { gte: today, lt: addDays(today, 14) } },
       orderBy: { date: "asc" },
     }),
     prisma.assignment.findMany({
-      where: { employeeId: user.id, date: today },
+      where: { courseId, employeeId: user.id, date: today },
       include: { task: { include: { courseArea: true } } },
     }),
     prisma.employeeSkill.findMany({
@@ -28,7 +32,7 @@ export default async function MyDayPage() {
       orderBy: { skill: { category: "asc" } },
     }),
     prisma.shiftTrade.findMany({
-      where: { status: "OPEN", offeredById: { not: user.id } },
+      where: { courseId, status: "OPEN", offeredById: { not: user.id } },
       include: { offeredBy: { include: { level: true } } },
     }),
   ]);

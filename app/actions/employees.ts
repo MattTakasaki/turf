@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { requireOrgId, requireCourseId } from "@/lib/tenant";
 
 async function requireManager() {
   const user = await getCurrentUser();
@@ -43,10 +44,23 @@ export async function createEmployee(formData: FormData) {
   const email = String(formData.get("email") || "").trim();
   const levelId = String(formData.get("levelId") || "");
   if (!name || !email || !levelId) return { error: "Name, email and level are required." };
-  const exists = await prisma.employee.findUnique({ where: { email } });
+  const orgId = await requireOrgId();
+  const courseId = await requireCourseId();
+  const exists = await prisma.employee.findUnique({
+    where: { orgId_email: { orgId, email } },
+  });
   if (exists) return { error: "That email already exists." };
+  // New staff join the active course by default; add more memberships to have
+  // them cover other courses in the organization.
   await prisma.employee.create({
-    data: { name, email, levelId, department: "TURF" },
+    data: {
+      orgId,
+      name,
+      email,
+      levelId,
+      department: "TURF",
+      memberships: { create: { courseId } },
+    },
   });
   revalidatePath("/manage/employees");
   return { ok: true };

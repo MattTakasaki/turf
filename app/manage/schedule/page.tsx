@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import {
   startOfWeek,
   parseDayKey,
@@ -23,6 +24,13 @@ export default async function SchedulePage({
     return <EmptyState>Manager view. Switch to a manager to see this.</EmptyState>;
   }
 
+  const course = await getActiveCourse();
+  if (!course) {
+    return <EmptyState>No course found. Run `npm run db:seed` to create one.</EmptyState>;
+  }
+  const courseId = course.id;
+  const orgId = course.orgId;
+
   const start = searchParams.week
     ? startOfWeek(parseDayKey(searchParams.week))
     : startOfWeek(todayKey());
@@ -31,19 +39,19 @@ export default async function SchedulePage({
   const weekEndExclusive = addDays(days[6], 1);
 
   const [levels, employees, requirements, availability, shifts] = await Promise.all([
-    prisma.level.findMany({ orderBy: { rank: "asc" } }),
+    prisma.level.findMany({ where: { orgId }, orderBy: { rank: "asc" } }),
     prisma.employee.findMany({
-      where: { active: true },
+      where: { active: true, orgId, memberships: { some: { courseId } } },
       include: { level: true },
     }),
     prisma.staffingRequirement.findMany({
-      where: { date: { gte: days[0], lte: days[6] } },
+      where: { courseId, date: { gte: days[0], lte: days[6] } },
     }),
     prisma.availability.findMany({
-      where: { date: { gte: days[0], lte: days[6] } },
+      where: { courseId, date: { gte: days[0], lte: days[6] } },
     }),
     prisma.shift.findMany({
-      where: { date: { gte: days[0], lt: weekEndExclusive } },
+      where: { courseId, date: { gte: days[0], lt: weekEndExclusive } },
     }),
   ]);
 

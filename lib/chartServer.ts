@@ -1,6 +1,7 @@
 import { prisma } from "./db";
 import { buildSeries, ChartConfig, ChartData } from "./chartData";
 import { METRIC_CATEGORY_BY_KEY } from "./metrics";
+import { requireCourseId } from "./tenant";
 
 // Server-only: fetch the records a chart config needs and build its series.
 export async function computeChartData(config: ChartConfig): Promise<ChartData> {
@@ -11,7 +12,9 @@ export async function computeChartData(config: ChartConfig): Promise<ChartData> 
     .map((f) => ({ key: f.key, label: f.label, unit: f.unit ?? null }));
   if (!fields.length) return { points: [], fields: [] };
 
-  const where: { categoryKey: string; recordedAt?: { gte: Date } } = {
+  const courseId = await requireCourseId();
+  const where: { courseId: string; categoryKey: string; recordedAt?: { gte: Date } } = {
+    courseId,
     categoryKey: config.categoryKey,
   };
   if (config.days) {
@@ -25,7 +28,7 @@ export async function computeChartData(config: ChartConfig): Promise<ChartData> 
   return buildSeries(
     records.map((r) => ({
       date: r.recordedAt.toISOString().slice(0, 10),
-      values: safeParse(r.values),
+      values: (r.values ?? {}) as Record<string, unknown>,
     })),
     fields,
     config.aggregate

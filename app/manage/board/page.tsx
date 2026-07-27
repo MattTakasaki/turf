@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import {
   todayKey,
   parseDayKey,
@@ -21,12 +22,19 @@ export default async function BoardPage({
     return <EmptyState>Manager view. Switch to a manager to see this.</EmptyState>;
   }
 
+  const course = await getActiveCourse();
+  if (!course) {
+    return <EmptyState>No course found. Run `npm run db:seed` to create one.</EmptyState>;
+  }
+  const courseId = course.id;
+  const orgId = course.orgId;
+
   const date = searchParams.date ? parseDayKey(searchParams.date) : todayKey();
   const dateStr = toDayString(date);
 
   const [shifts, tasks] = await Promise.all([
     prisma.shift.findMany({
-      where: { date },
+      where: { courseId, date },
       include: {
         employee: {
           include: { level: true, skills: { where: { status: "APPROVED" } } },
@@ -35,6 +43,7 @@ export default async function BoardPage({
     }),
     prisma.task.findMany({
       where: {
+        courseId,
         active: true,
         OR: [
           { scheduleType: "STANDARD_DAILY" },

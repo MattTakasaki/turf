@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import { seedMetrics } from "@/prisma/seedMetrics";
 import { PageHeader, EmptyState, Chip } from "@/components/ui";
 import { DataEntryForm } from "@/components/data/DataEntryForm";
@@ -20,6 +21,12 @@ export default async function FieldDataPage({
     return <EmptyState>Manager view. Switch to a manager to see this.</EmptyState>;
   }
 
+  const course = await getActiveCourse();
+  if (!course) {
+    return <EmptyState>No course found. Run `npm run db:seed` to create one.</EmptyState>;
+  }
+  const courseId = course.id;
+
   let categories = await prisma.metricCategory.findMany({ orderBy: { sortOrder: "asc" } });
   if (categories.length === 0) {
     await seedMetrics(prisma);
@@ -35,13 +42,17 @@ export default async function FieldDataPage({
   const [fieldsRaw, recordsRaw, sections, areas] = await Promise.all([
     prisma.metricField.findMany({ where: { categoryKey: activeKey }, orderBy: { sortOrder: "asc" } }),
     prisma.dataRecord.findMany({
-      where: { categoryKey: activeKey },
+      where: { courseId, categoryKey: activeKey },
       orderBy: [{ recordedAt: "desc" }, { createdAt: "desc" }],
       take: 100,
       include: { hole: { include: { section: true } }, courseArea: true },
     }),
-    prisma.courseSection.findMany({ orderBy: { sortOrder: "asc" }, include: { holes: { orderBy: { sortOrder: "asc" } } } }),
-    prisma.courseArea.findMany({ orderBy: { name: "asc" } }),
+    prisma.courseSection.findMany({
+      where: { map: { courseId } },
+      orderBy: { sortOrder: "asc" },
+      include: { holes: { orderBy: { sortOrder: "asc" } } },
+    }),
+    prisma.courseArea.findMany({ where: { courseId }, orderBy: { name: "asc" } }),
   ]);
 
   const fields: MetricFieldDTO[] = fieldsRaw.map((f) => ({
@@ -49,7 +60,7 @@ export default async function FieldDataPage({
     label: f.label,
     unit: f.unit,
     valueType: f.valueType,
-    options: JSON.parse(f.options) as string[],
+    options: (f.options ?? []) as string[],
     ratingMax: f.ratingMax,
   }));
 
@@ -65,7 +76,7 @@ export default async function FieldDataPage({
         ? r.courseArea.name
         : "Course",
     source: r.source,
-    values: safeParse(r.values),
+    values: (r.values ?? {}) as Record<string, unknown>,
     notes: r.notes,
   }));
 

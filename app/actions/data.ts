@@ -3,7 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import type { Prisma, RecordScope } from "@prisma/client";
 import { parseDayKey } from "@/lib/dates";
+import { requireCourseId } from "@/lib/tenant";
 
 async function requireManager() {
   const user = await getCurrentUser();
@@ -22,16 +24,18 @@ export interface RecordInput {
 
 export async function createRecord(input: RecordInput) {
   if (!(await requireManager())) return { error: "Manager only." };
-  const scope = input.scope || "COURSE";
+  const courseId = await requireCourseId();
+  const scope = (input.scope || "COURSE") as RecordScope;
   await prisma.dataRecord.create({
     data: {
+      courseId,
       categoryKey: input.categoryKey,
       recordedAt: parseDayKey(input.recordedAt),
       scope,
       holeId: scope === "HOLE" ? input.holeId ?? null : null,
       courseAreaId: scope === "AREA" ? input.courseAreaId ?? null : null,
       source: "MANUAL",
-      values: JSON.stringify(input.values ?? {}),
+      values: (input.values ?? {}) as Prisma.InputJsonValue,
       notes: input.notes || null,
     },
   });
@@ -41,7 +45,8 @@ export async function createRecord(input: RecordInput) {
 
 export async function updateRecord(id: string, input: RecordInput) {
   if (!(await requireManager())) return { error: "Manager only." };
-  const scope = input.scope || "COURSE";
+  const courseId = await requireCourseId();
+  const scope = (input.scope || "COURSE") as RecordScope;
   await prisma.dataRecord.update({
     where: { id },
     data: {
@@ -49,7 +54,7 @@ export async function updateRecord(id: string, input: RecordInput) {
       scope,
       holeId: scope === "HOLE" ? input.holeId ?? null : null,
       courseAreaId: scope === "AREA" ? input.courseAreaId ?? null : null,
-      values: JSON.stringify(input.values ?? {}),
+      values: (input.values ?? {}) as Prisma.InputJsonValue,
       notes: input.notes || null,
     },
   });
@@ -59,7 +64,8 @@ export async function updateRecord(id: string, input: RecordInput) {
 
 export async function deleteRecord(id: string) {
   if (!(await requireManager())) return { error: "Manager only." };
-  await prisma.dataRecord.delete({ where: { id } });
+  const courseId = await requireCourseId();
+  await prisma.dataRecord.deleteMany({ where: { id, courseId } });
   revalidatePath("/manage/data");
   return { ok: true };
 }
@@ -76,12 +82,14 @@ export async function importRecords(categoryKey: string, rows: ImportRow[]) {
   if (!rows.length) return { error: "No rows to import." };
   if (rows.length > 5000) return { error: "Too many rows (max 5000 per import)." };
 
+  const courseId = await requireCourseId();
   const data = rows.map((r) => ({
+    courseId,
     categoryKey,
     recordedAt: parseDayKey(r.recordedAt),
-    scope: "COURSE",
-    source: "CSV",
-    values: JSON.stringify(r.values ?? {}),
+    scope: "COURSE" as const,
+    source: "CSV" as const,
+    values: (r.values ?? {}) as Prisma.InputJsonValue,
     notes: r.notes || null,
   }));
   const res = await prisma.dataRecord.createMany({ data });

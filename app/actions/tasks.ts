@@ -3,7 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import type { ScheduleType } from "@prisma/client";
 import { parseDayKey } from "@/lib/dates";
+import { requireCourseId } from "@/lib/tenant";
 
 async function requireManager() {
   const user = await getCurrentUser();
@@ -26,11 +28,13 @@ export async function createTask(formData: FormData) {
   const description = String(formData.get("description") || "").trim();
   const skillIds = formData.getAll("skillIds").map(String).filter(Boolean);
 
+  const courseId = await requireCourseId();
   await prisma.task.create({
     data: {
+      courseId,
       title,
       category,
-      scheduleType,
+      scheduleType: scheduleType as ScheduleType,
       description: description || null,
       minLevelId: minLevelId || null,
       courseAreaId: courseAreaId || null,

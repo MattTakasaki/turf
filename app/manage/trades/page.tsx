@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
+import { getActiveCourse } from "@/lib/tenant";
 import { prettyDay } from "@/lib/dates";
 import { PageHeader, EmptyState, Chip, LevelBadge } from "@/components/ui";
 import { ActionButton } from "@/components/ActionButton";
@@ -12,9 +13,15 @@ export default async function TradeApprovalsPage() {
     return <EmptyState>Manager view. Switch to a manager to see this.</EmptyState>;
   }
 
+  const course = await getActiveCourse();
+  if (!course) {
+    return <EmptyState>No course found. Run `npm run db:seed` to create one.</EmptyState>;
+  }
+  const courseId = course.id;
+
   const [pending, recent] = await Promise.all([
     prisma.shiftTrade.findMany({
-      where: { status: "CLAIMED" },
+      where: { courseId, status: "CLAIMED" },
       include: {
         shift: true,
         offeredBy: { include: { level: true } },
@@ -23,7 +30,7 @@ export default async function TradeApprovalsPage() {
       orderBy: { createdAt: "asc" },
     }),
     prisma.shiftTrade.findMany({
-      where: { status: { in: ["APPROVED", "REJECTED", "OPEN"] } },
+      where: { courseId, status: { in: ["APPROVED", "REJECTED", "OPEN"] } },
       include: { shift: true, offeredBy: true, claimedBy: true },
       orderBy: { createdAt: "desc" },
       take: 10,
