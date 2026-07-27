@@ -4,7 +4,10 @@
 /build
 *.log
 npm-debug.log*
+# Secrets: ignore every .env variant, but keep the documented template.
 .env
+.env.*
+!.env.example
 .DS_Store
 *.pem
 next-env.d.ts
