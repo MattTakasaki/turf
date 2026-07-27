@@ -60,8 +60,12 @@ Copy these from your Supabase project:
 
 | Variable | Where to find it | Notes |
 | --- | --- | --- |
-| `DATABASE_URL` | Settings → Database → Connection string → URI | Use the **pooled** connection (port `6543`, `?pgbouncer=true`) |
-| `DIRECT_URL` | same page | Use the **direct** connection (port `5432`) — Prisma migrations can't run through the pooler |
+| `DATABASE_URL` | Settings → Database → Connection string | **Pooler**, transaction mode (port `6543`, `?pgbouncer=true`) |
+| `DIRECT_URL` | same page | **Pooler**, session mode (port `5432`) — used for migrations |
+
+> **Use the pooler for both.** The direct `db.<ref>.supabase.co` host is IPv6‑only and unreachable from networks without IPv6. On the pooler the username is `postgres.<project-ref>`, not plain `postgres`.
+>
+> **Password:** paste the value only (no surrounding brackets), and URL‑encode reserved characters — `[`→`%5B`, `]`→`%5D`, `@`→`%40`, `#`→`%23`. An unencoded character mis‑parses the URL and surfaces as a confusing “authentication failed for user `postgres`”.
 | `SUPABASE_URL` | Settings → API | |
 | `SUPABASE_ANON_KEY` | Settings → API | Publishable key (`sb_publishable_…`) — browser‑safe, constrained by RLS |
 | `SUPABASE_SECRET_KEY` | Settings → API | **Bypasses RLS. Server only.** Never prefix with `NEXT_PUBLIC_`, never commit |
