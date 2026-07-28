@@ -24,18 +24,21 @@
     "@dnd-kit/modifiers": "^7.0.0",
     "@geoman-io/leaflet-geoman-free": "^2.17.0",
     "@prisma/client": "^5.18.0",
+    "@supabase/ssr": "^0.12.3",
     "@supabase/supabase-js": "^2.110.9",
     "leaflet": "^1.9.4",
     "next": "^14.2.35",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "recharts": "^2.12.7"
+    "recharts": "^2.12.7",
+    "ws": "^8.21.1"
   },
   "devDependencies": {
     "@types/leaflet": "^1.9.12",
     "@types/node": "^20.14.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
+    "@types/ws": "^8.18.1",
     "autoprefixer": "^10.4.19",
     "postcss": "^8.4.40",
     "prisma": "^5.18.0",

@@ -3,6 +3,8 @@ import { Inter } from "next/font/google";
 import "./globals.css";
 import { Nav } from "@/components/Nav";
 import { getCurrentUser, getSwitcherEmployees } from "@/lib/session";
+import { getAuthEmployee, impersonationAllowed } from "@/lib/auth";
+import { getSwitcherCourses, getActiveCourse } from "@/lib/tenant";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -11,8 +13,8 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "GolfWMS — Turf Crew Scheduling",
-  description: "Workforce management for golf course maintenance crews.",
+  title: "TurfTaktic",
+  description: "Superintendent hub for golf-course maintenance.",
 };
 
 export const dynamic = "force-dynamic";
@@ -22,10 +24,14 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const [user, employees] = await Promise.all([
+  const [user, real, employees, courses, activeCourse] = await Promise.all([
     getCurrentUser(),
+    getAuthEmployee(),
     getSwitcherEmployees(),
+    getSwitcherCourses(),
+    getActiveCourse(),
   ]);
+  const canImpersonate = impersonationAllowed() && Boolean(real?.isManager);
 
   return (
     <html lang="en" className={inter.variable}>
@@ -38,12 +44,17 @@ export default async function RootLayout({
               isManager: user.isManager,
               level: { name: user.level.name, color: user.level.color },
             }}
+            realName={real?.name ?? user.name}
+            impersonating={Boolean(real && real.id !== user.id)}
+            canImpersonate={canImpersonate}
             employees={employees.map((e) => ({
               id: e.id,
               name: e.name,
               isManager: e.isManager,
               level: { name: e.level.name, color: e.level.color },
             }))}
+            courses={courses.map((c) => ({ id: c.id, name: c.name }))}
+            activeCourseId={activeCourse?.id ?? ""}
           />
         )}
         <main className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-6">
