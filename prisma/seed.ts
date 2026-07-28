@@ -1,11 +1,84 @@
+import fs from "fs";
+import path from "path";
+
+// tsx doesn't auto-load .env, and Prisma only reads DATABASE_URL from it. The
+// seed also needs SUPABASE_* to create auth users, so load the whole file.
+(function loadEnv() {
+  const file = path.resolve(process.cwd(), ".env");
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    const m = line.match(/^\s*([\w.-]+)\s*=\s*(.*)?\s*$/);
+    if (!m || m[1].startsWith("#")) continue;
+    let val = (m[2] ?? "").trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    )
+      val = val.slice(1, -1);
+    if (process.env[m[1]] === undefined) process.env[m[1]] = val;
+  }
+})();
+
 import { PrismaClient } from "@prisma/client";
 import { seedMap } from "./seedMap";
 import { seedMetrics } from "./seedMetrics";
+import { supabaseAdmin } from "../lib/supabase/admin";
 import { generateSchedule } from "../lib/scheduler";
 import { checkEligibility } from "../lib/eligibility";
 import { dayKey, addDays, toDayString } from "../lib/dates";
 
 const prisma = new PrismaClient();
+
+// Create (or re-password) a Supabase Auth user per seeded employee and return
+// email -> auth user id. Auth users live in auth.users, outside our schema, so
+// they survive the org reset; we reuse existing ones by email to keep
+// authUserId stable and logins working across reseeds. No-op (returns {}) when
+// Supabase isn't configured, so the seed still works for a pure-Prisma setup.
+async function ensureAuthUsers(emails: string[]): Promise<Record<string, string>> {
+  const password = process.env.SUPABASE_SEED_PASSWORD || "TurfDemo123!";
+  const out: Record<string, string> = {};
+  let admin: ReturnType<typeof supabaseAdmin>;
+  try {
+    admin = supabaseAdmin();
+  } catch (e) {
+    console.warn("  Skipping auth users:", e instanceof Error ? e.message : e);
+    return out;
+  }
+
+  const existing = new Map<string, string>();
+  for (let page = 1; ; page++) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 200 });
+    if (error) {
+      console.warn("  listUsers error:", error.message);
+      break;
+    }
+    for (const u of data.users) if (u.email) existing.set(u.email.toLowerCase(), u.id);
+    if (data.users.length < 200) break;
+  }
+
+  for (const email of emails) {
+    const found = existing.get(email.toLowerCase());
+    if (found) {
+      await admin.auth.admin.updateUserById(found, { password });
+      out[email] = found;
+    } else {
+      const { data, error } = await admin.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+      });
+      if (error) {
+        console.warn(`  createUser ${email}:`, error.message);
+        continue;
+      }
+      out[email] = data.user.id;
+    }
+  }
+  console.log(
+    `  ${Object.keys(out).length}/${emails.length} auth users ready (password from SUPABASE_SEED_PASSWORD).`
+  );
+  return out;
+}
 
 // Demo tenant. Everything below hangs off this organization and course, so a
 // second course (or a second org) can be seeded by calling main() again with
@@ -135,6 +208,9 @@ async function main() {
     { name: "Grace Kim", email: "grace@golfwms.test", rank: 1, skills: [] },
   ];
 
+  console.log("Ensuring Supabase auth users...");
+  const authIds = await ensureAuthUsers(empDefs.map((e) => e.email));
+
   const employees: { id: string; name: string; rank: number; skillIds: string[] }[] = [];
   for (const e of empDefs) {
     const row = await prisma.employee.create({
@@ -142,6 +218,7 @@ async function main() {
         orgId,
         name: e.name,
         email: e.email,
+        authUserId: authIds[e.email] ?? null,
         levelId: levels[e.rank],
         isManager: e.isManager ?? false,
         department: "TURF",

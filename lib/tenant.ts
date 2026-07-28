@@ -1,65 +1,80 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { prisma } from "./db";
+import { getCurrentUser } from "./session";
 
 // Tenancy resolution.
 //
-// Every course-scoped query must be filtered by the active course, otherwise
-// one client would see another's data. Until Supabase Auth lands the active
-// course is held in a cookie (like the role switcher); afterwards it will be
-// derived from the signed-in user's CourseMembership rows and enforced by RLS
-// at the database level too.
+// The active org/course are derived from the signed-in (or impersonated)
+// employee's CourseMembership rows, so a user can only ever operate on courses
+// they belong to. A cookie remembers which of their courses is selected.
+// RLS enforces the same boundary at the database level.
 
 export const COURSE_COOKIE = "tt_course";
 
 export type ActiveCourse = NonNullable<Awaited<ReturnType<typeof getActiveCourse>>>;
 
-/** The course the UI is currently operating on. */
-export async function getActiveCourse() {
-  const id = cookies().get(COURSE_COOKIE)?.value;
-  const course = id
-    ? await prisma.course.findUnique({ where: { id }, include: { org: true } })
-    : null;
-  if (course) return course;
-  // Fall back to the first active course so a fresh install just works.
-  return prisma.course.findFirst({
-    where: { active: true },
+/** The course the UI is currently operating on, for the current user. */
+export const getActiveCourse = cache(async () => {
+  const user = await getCurrentUser();
+  if (!user) return null;
+
+  const memberships = await prisma.courseMembership.findMany({
+    where: { employeeId: user.id, course: { active: true } },
+    include: { course: { include: { org: true } } },
     orderBy: { createdAt: "asc" },
-    include: { org: true },
   });
+
+  if (memberships.length === 0) {
+    // A manager/admin without explicit memberships still needs a course to
+    // land on — fall back to the first active course in their org.
+    return prisma.course.findFirst({
+      where: { orgId: user.orgId, active: true },
+      orderBy: { createdAt: "asc" },
+      include: { org: true },
+    });
+  }
+
+  const cookieId = cookies().get(COURSE_COOKIE)?.value;
+  const chosen = cookieId
+    ? memberships.find((m) => m.courseId === cookieId)
+    : undefined;
+  return (chosen ?? memberships[0]).course;
+});
+
+async function requireCourse() {
+  const course = await getActiveCourse();
+  if (!course) {
+    throw new Error(
+      "No active course for the current user. Ensure the account is linked to an employee with a course membership."
+    );
+  }
+  return course;
 }
 
-/**
- * The active course id, for use directly in a `where` clause.
- * Throws if no course exists — that means the database was never seeded, and
- * silently returning everything would defeat tenant isolation.
- */
+/** Active course id, for direct use in a `where` clause. */
 export async function requireCourseId(): Promise<string> {
-  const course = await getActiveCourse();
-  if (!course) {
-    throw new Error(
-      "No course found. Run `npm run db:seed` to create an organization and course."
-    );
-  }
-  return course.id;
+  return (await requireCourse()).id;
 }
 
-/** The organization owning the active course. */
+/** Organization owning the active course. */
 export async function requireOrgId(): Promise<string> {
-  const course = await getActiveCourse();
-  if (!course) {
-    throw new Error(
-      "No course found. Run `npm run db:seed` to create an organization and course."
-    );
-  }
-  return course.orgId;
+  return (await requireCourse()).orgId;
 }
 
-/** Courses the switcher can offer (scoped to the active org). */
+/** Courses the current user can switch between. */
 export async function getSwitcherCourses() {
-  const course = await getActiveCourse();
-  if (!course) return [];
+  const user = await getCurrentUser();
+  if (!user) return [];
+  const memberships = await prisma.courseMembership.findMany({
+    where: { employeeId: user.id, course: { active: true } },
+    include: { course: true },
+    orderBy: { createdAt: "asc" },
+  });
+  if (memberships.length) return memberships.map((m) => m.course);
+  // Fallback for membership-less admins: all active courses in their org.
   return prisma.course.findMany({
-    where: { orgId: course.orgId, active: true },
+    where: { orgId: user.orgId, active: true },
     orderBy: { name: "asc" },
   });
 }

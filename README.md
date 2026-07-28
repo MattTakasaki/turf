@@ -69,6 +69,8 @@ Copy these from your Supabase project:
 | `SUPABASE_URL` | Settings → API | |
 | `SUPABASE_ANON_KEY` | Settings → API | Publishable key (`sb_publishable_…`) — browser‑safe, constrained by RLS |
 | `SUPABASE_SECRET_KEY` | Settings → API | **Bypasses RLS. Server only.** Never prefix with `NEXT_PUBLIC_`, never commit |
+| `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Settings → API | Required for **auth** (browser login + server session). Same values as above; must be `NEXT_PUBLIC_` to reach the browser |
+| `SUPABASE_SEED_PASSWORD` | you choose | Password for every auto-created seed login |
 
 ### If you copied the whole folder (to keep existing data)
 
@@ -125,6 +127,19 @@ public/uploads/       # uploaded map images (gitignored)
 ```
 
 ---
+
+## Authentication
+
+Sign-in is **Supabase Auth (email + password)**. Middleware protects every route: unauthenticated requests redirect to `/login`.
+
+Each `Employee` links to a Supabase Auth user via `authUserId`, and the app resolves the current user (and their org/course) from the session. `npm run db:seed` **auto-creates a confirmed login for every seeded employee**, all sharing `SUPABASE_SEED_PASSWORD`, so you can sign in immediately:
+
+- Manager: `dale@golfwms.test`
+- Crew: `jake@golfwms.test` (and the other seeded emails)
+
+Row Level Security (`prisma/rls.sql`) becomes live now that sessions exist: policies resolve the caller's courses through `CourseMembership → Employee.authUserId → auth.uid()`.
+
+**Dev-only impersonation:** outside production, a signed-in manager gets a "View as" selector to see the app as any employee in their org — handy for testing crew vs. manager views. It's off in production builds and never grants access beyond the manager's own org.
 
 ## Data & persistence
 

@@ -1,46 +1,44 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { prisma } from "./db";
+import { getAuthEmployee, impersonationAllowed } from "./auth";
 import { getActiveCourse } from "./tenant";
 
-export const UID_COOKIE = "gwms_uid";
+// Cookie that holds the id of an employee a manager is "viewing as" (dev only).
+export const IMPERSONATE_COOKIE = "tt_impersonate";
 
 export type CurrentUser = NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;
 
-// No real auth yet: the "current user" is whoever is selected in the role
-// switcher, stored in a cookie. Defaults to a manager so the app opens on a
-// fully-featured view. Scoped to the active course's organization so the
-// switcher can never surface another tenant's staff.
-//
-// When Supabase Auth lands this resolves from the session's authUserId
-// instead, and RLS enforces the same boundary in the database.
-export async function getCurrentUser() {
-  const course = await getActiveCourse();
-  if (!course) return null;
-  const orgId = course.orgId;
+// The EFFECTIVE current user: the real signed-in employee, unless a manager is
+// impersonating another employee in dev. Everything downstream (page guards,
+// tenant scoping) keys off this.
+export const getCurrentUser = cache(async () => {
+  const real = await getAuthEmployee();
+  if (!real) return null;
 
-  const uid = cookies().get(UID_COOKIE)?.value;
-  let user = uid
-    ? await prisma.employee.findFirst({
-        where: { id: uid, orgId },
+  if (impersonationAllowed() && real.isManager) {
+    const impId = cookies().get(IMPERSONATE_COOKIE)?.value;
+    if (impId && impId !== real.id) {
+      const imp = await prisma.employee.findFirst({
+        where: { id: impId, orgId: real.orgId }, // never cross orgs
         include: { level: true },
-      })
-    : null;
-  if (!user) {
-    user = await prisma.employee.findFirst({
-      where: { orgId, isManager: true },
-      include: { level: true },
-    });
+      });
+      if (imp) return imp;
+    }
   }
-  return user;
-}
+  return real;
+});
 
-/** Staff selectable in the role switcher: members of the active course. */
+// Employees the dev impersonation switcher can offer: members of the active
+// course, within the signed-in manager's org.
 export async function getSwitcherEmployees() {
+  const real = await getAuthEmployee();
+  if (!real || !impersonationAllowed() || !real.isManager) return [];
   const course = await getActiveCourse();
   if (!course) return [];
   return prisma.employee.findMany({
     where: {
-      orgId: course.orgId,
+      orgId: real.orgId,
       memberships: { some: { courseId: course.id } },
     },
     include: { level: true },
